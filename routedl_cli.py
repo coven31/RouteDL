@@ -273,24 +273,96 @@ def start_dpi(strategy, port):
     return None
 
 
-def find_strategy(domain, origin):
-    """Возвращает (процесс, стратегия, код ответа, порт) или (None, None, None, None)."""
+HOST_LIMIT = 8
+URL_LINE = re.compile(r"^(?:\|\s*)*(https?://\S+)")
+
+
+def hosts_from_urls(text, limit=HOST_LIMIT):
+    """{хост: первый образец адреса} из вывода gallery-dl -g/-G (префикс «| », повторы и не-http строки отбрасываются)."""
+    out = {}
+    for line in text.splitlines():
+        m = URL_LINE.match(line.strip())
+        try:
+            host = (urlsplit(m.group(1)).hostname or "").lower() if m else ""
+        except ValueError:
+            host = ""
+        if host and host not in out and len(out) < limit:
+            out[host] = m.group(1)
+    return out
+
+
+def choose_strategy(results, domain, hosts):
+    """results {стратегия: множество открывшихся ключей (домен и хосты)}, порядок = приоритет.
+    Возвращает (стратегия, не открывшиеся хосты): сначала та, что открывает всё, иначе та, что открывает больше хостов."""
+    ok = {s: p for s, p in results.items() if domain in p}
+    if not ok:
+        return None, []
+    full = [s for s, p in ok.items() if all(h in p for h in hosts)]
+    best = full[0] if full else max(ok, key=lambda s: sum(h in ok[s] for h in hosts))
+    return best, [h for h in hosts if h not in ok[best]]
+
+
+def net_storm(errors, files):
+    """Сетевой шторм на галерее: много сетевых ошибок и почти нет скачанных файлов."""
+    return errors >= 10 and errors >= 3 * files
+
+
+def hosts_pass(proxy, hosts):
+    """Хосты из {хост: образец адреса}, ответившие через proxy (любой HTTP-код = доступен).
+    Одна неудача это шум (TTL-стратегии зависят от IP и маршрута, сайт может ответить медленно): нужны две подряд."""
+    items = list(hosts.items())
+    t = 6 if proxy else 4
+    with ThreadPoolExecutor(max(len(items), 1)) as ex:
+        good = list(ex.map(lambda hu: any(probe_origin(hu[1], proxy, t) is not None for _ in range(2)), items))
+    return {h for (h, _), g in zip(items, good) if g}
+
+
+def bad_hosts(hosts, proxy):
+    ok = hosts_pass(proxy, hosts)
+    return [h for h in hosts if h not in ok]
+
+
+def gdl_hosts(ctx, proxy, flag):
+    """Хосты из вывода gallery-dl с ключом flag (-g: адреса страницы; -G --child-range 1-3: реальные файлы первых трёх)."""
+    cmd = [sys.executable, "-m", "gallery_dl", "--http-timeout", "25" if proxy else "8", "-R", "1"] + flag
+    if proxy:
+        cmd += ["--proxy", proxy]
+    try:
+        r = subprocess.run(cmd + [ctx["url"]], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=120, creationflags=pn.NO_WINDOW,
+                           env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    return hosts_from_urls(r.stdout, HOST_LIMIT)
+
+
+def find_strategy(domain, origin, hosts=None, miss_out=None):
+    """Возвращает (процесс, стратегия, код ответа, порт) или (None, None, None, None).
+    hosts {хост: образец адреса}: лучшей считается стратегия, открывающая и сайт, и эти хосты (до 4)."""
+    hosts = dict([(h, u) for h, u in (hosts or {}).items() if h != domain][:4])
     cache = load_json(DPI_CACHE, {})
     saved = cache.get(domain)
     last = cache.get("*")  # последняя удачная стратегия для любого домена
+    reuse = False
     if saved:
         p = start_dpi(saved, DPI_PORT)
         if p:
             code = probe_origin(origin, DPI_URL, 6)
             if code is not None:
-                log(f"стратегия из кэша: {saved}")
-                cache["*"] = saved
-                save_json(DPI_CACHE, cache)
-                return p, saved, code, DPI_PORT
+                miss = bad_hosts(hosts, DPI_URL)
+                if not miss:
+                    log(f"стратегия из кэша: {saved}")
+                    if miss_out is not None:
+                        miss_out[:] = []
+                    cache["*"] = saved
+                    save_json(DPI_CACHE, cache)
+                    return p, saved, code, DPI_PORT
+                log(f"стратегия из кэша не открывает: {', '.join(miss)}")
+                reuse = True
             p.kill()
             p.wait()
     first = [last] if last and last != saved else []
-    cands = first + [s for s in STRATEGIES if s != saved and s not in first]
+    cands = first + [s for s in STRATEGIES if (reuse or s != saved) and s not in first]
 
     def work(arg):
         k, s = arg
@@ -308,7 +380,7 @@ def find_strategy(domain, origin):
             p.kill()
             p.wait()
             return None
-        return {"s": s, "p": p, "port": port, "code": code, "k": k}
+        return {"s": s, "p": p, "port": port, "code": code, "k": k, "ok": {domain} | hosts_pass(url, hosts)}
 
     log(f"подбираю стратегию DPI-обхода (параллельно, {len(cands)} шт.)...")
     with ThreadPoolExecutor(len(cands)) as ex:
@@ -316,14 +388,20 @@ def find_strategy(domain, origin):
     if not res:
         return None, None, None, None
     res.sort(key=lambda r: r["k"])
-    best = res[0]
-    for r in res[1:]:
-        r["p"].kill()
-        r["p"].wait()
+    pick, miss = choose_strategy({r["s"]: r["ok"] for r in res}, domain, list(hosts))
+    best = next(r for r in res if r["s"] == pick)
+    for r in res:
+        if r is not best:
+            r["p"].kill()
+            r["p"].wait()
     cache[domain] = best["s"]
     cache["*"] = best["s"]
     save_json(DPI_CACHE, cache)
     log(f"стратегия: {best['s']} (подошло {len(res)} из {len(cands)})")
+    if miss_out is not None:
+        miss_out[:] = miss
+    if miss:
+        log(f"хосты, которые эта стратегия не открывает: {', '.join(miss)}")
     return best["p"], best["s"], best["code"], best["port"]
 
 
@@ -425,6 +503,12 @@ def run(cmd, tool, first=None, skip_json=False):
                   "(полная запись платная или закрытая)", flush=True)
         is_file = bool(FILE_RE.match(line))
         files += is_file
+        if tool == "gallery" and first is not None and "][error]" in line.lower() and NET_RE.search(line):
+            state["errs"] = state.get("errs", 0) + 1  # сетевой шторм: все файлы падают, ждать 180 с незачем
+            if net_storm(state["errs"], files):
+                state["storm"] = True
+                kill_tree(p)
+                break
         if tool == "gallery":
             progress = is_file or line.startswith("# ")
         else:
@@ -435,6 +519,10 @@ def run(cmd, tool, first=None, skip_json=False):
             state["last"] = time.time()
     p.wait()
     text = "".join(lines)
+    if state.get("storm"):
+        msg = "ERROR: stalled, timed out: сетевые ошибки на каждом файле, маршрут прерван"
+        print(msg)
+        return 1, text + "\n" + msg, files
     if state["killed"]:
         msg = f"ERROR: stalled, timed out: нет прогресса {state['limit']} с, загрузка прервана"
         print(msg)
@@ -471,9 +559,50 @@ def run_job(ctx, proxy):
     return rc, text
 
 
+def hosts_ok(ctx, proxy):
+    """Галерея: открываются ли на этом маршруте хосты страницы и реальных файлов. Хосты ищутся один раз за прогон.
+    Пустой результат поиска значит «неизвестно», а не «хостов нет»."""
+    if ctx["tool"] != "gallery":
+        return True
+    can = bool(ctx.get("url"))
+    if can and "hosts" not in ctx:
+        found = gdl_hosts(ctx, proxy, ["-g"])
+        if found:
+            ctx["hosts"] = found
+    bad = bad_hosts(ctx.get("hosts") or {}, proxy)
+    if not bad and can and ctx.get("hosts") and not ctx.get("media_done"):
+        ctx["media_done"] = True
+        ctx["hosts"].update(gdl_hosts(ctx, proxy, ["-G", "--child-range", "1-3"]))
+        ctx["hosts"] = dict(list(ctx["hosts"].items())[:HOST_LIMIT])
+        bad = bad_hosts(ctx["hosts"], proxy)
+    ctx["bad_hosts"] = bad
+    return not bad
+
+
+def discover_via(ctx, proxy):
+    """Через найденный обход добирает хосты, которых ещё не знаем.
+    True, если среди новых есть неоткрывшиеся (тогда нужен повторный подбор стратегии)."""
+    fresh = "hosts" not in ctx
+    if fresh:
+        found = gdl_hosts(ctx, proxy, ["-g"])
+        if found:
+            ctx["hosts"] = found
+    if ctx.get("media_done") or not ctx.get("hosts"):
+        return False
+    ctx["media_done"] = True
+    before = set() if fresh else set(ctx["hosts"])
+    ctx["hosts"].update(gdl_hosts(ctx, proxy, ["-G", "--child-range", "1-3"]))
+    ctx["hosts"] = dict(list(ctx["hosts"].items())[:HOST_LIMIT])
+    new = {h: u for h, u in ctx["hosts"].items() if h not in before}
+    return bool(new and bad_hosts(new, proxy))
+
+
 def rung_direct(ctx):
     if probe_origin(ctx["origin"], None, 4) is None:
         log("напрямую: нет соединения с сайтом")
+        return "skip", None, None
+    if not hosts_ok(ctx, None):
+        log(f"хост {', '.join(ctx['bad_hosts'])} недоступен напрямую")
         return "skip", None, None
     rc, text = run_job(ctx, None)
     return "ran", rc, text
@@ -483,13 +612,22 @@ def rung_dpi(ctx):
     if not os.path.exists(CIADPI):
         log("ciadpi.exe не найден, пропускаю DPI-обход")
         return "skip", None, None
-    proc, strat, code, port = find_strategy(ctx["domain"], ctx["origin"])
-    if not proc:
-        log("ни одна стратегия не сработала")
-        return "skip", None, None
+    miss = []
+    for attempt in (0, 1):
+        proc, strat, code, port = find_strategy(ctx["domain"], ctx["origin"], ctx.get("hosts"), miss)
+        if not proc:
+            log("ни одна стратегия не сработала")
+            return "skip", None, None
+        proxy = f"socks5h://127.0.0.1:{port}"
+        if attempt == 0 and ctx["tool"] == "gallery" and ctx.get("url") and discover_via(ctx, proxy):
+            proc.kill()
+            proc.wait()
+            continue
+        break
     ctx["strategy"] = strat
+    ctx["bad_hosts"] = list(miss)  # то, что показал выбор стратегии, без новой пробы
     try:
-        rc, text = run_job(ctx, f"socks5h://127.0.0.1:{port}")
+        rc, text = run_job(ctx, proxy)
         return "ran", rc, text
     finally:
         proc.kill()
@@ -831,6 +969,10 @@ def main():
     if a.info and rc == 0:
         res = summarize_info(ctx.get("info_text", "")) if tool == "yt" else count_info(ctx.get("info_text", ""))
         print("[RouteDL-INFO] " + json.dumps(res or {}, ensure_ascii=False), flush=True)
+    if step is None and rc != 0:
+        log("сайт не открывается ни одним из маршрутов")
+    elif rc not in (0, 5) and ctx.get("bad_hosts") and not ctx.get("perm"):
+        log(f"не получено; при проверке не открылись хосты: {', '.join(ctx['bad_hosts'])}")
     if not a.info:
         write_report(ctx, domain, rc, cached)
     log(f"готово, код {rc}")
