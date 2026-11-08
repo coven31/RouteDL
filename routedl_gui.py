@@ -397,6 +397,7 @@ class Window(QMainWindow):
         self.route_detail.setWordWrap(True)
         self.route_detail.setVisible(False)
         self.route_more.toggled.connect(self.route_detail.setVisible)
+        self.route_more.setVisible(False)
         rv.addLayout(rtop)
         rv.addWidget(self.route_reason)
         rv.addWidget(self.route_detail)
@@ -552,6 +553,7 @@ class Window(QMainWindow):
             self.route_detail.setText(f"Стратегия: {ms.group(1)}")
         if self.route_reason.text():
             self.route_reason.setVisible(True)
+        self.route_more.setVisible(bool(self.route_detail.text()))
 
     # ---------- оформление ----------
     def set_badge(self, text, color):
@@ -624,6 +626,8 @@ class Window(QMainWindow):
         else:
             self.bar_plain()
             self.bar.setValue(100 if full else 0)
+            if full:
+                self.bar.setStyleSheet(GREEN_BAR)  # успех: зелёная полоса
 
     # ---------- очередь ----------
     def refresh_list(self):
@@ -637,6 +641,8 @@ class Window(QMainWindow):
                 elif self.run.get("gallery") and self.run.get("total"):
                     t += L(f'  ·  файлов {self.run["done"]} из {self.run["total"]}',
                            f'  ·  files {self.run["done"]} of {self.run["total"]}')
+                elif self.run.get("pct") is not None:
+                    t += f"  ·  {self.run['pct']:.0f}%"
             self.qlist.addItem(t)
         if 0 <= row < len(self.jobs):
             self.qlist.setCurrentRow(row)
@@ -752,13 +758,15 @@ class Window(QMainWindow):
         self.last_sub = job["sub"]
         self.lines = []
         self.cancelled = False
-        self.run = {"gallery": job["gallery"], "total": job["total"], "done": 0, "item": None}
+        self.run = {"gallery": job["gallery"], "total": job["total"], "done": 0, "item": None, "pct": None}
         self.log.clear()
         self.set_badge("подбор маршрута", GREY)
         self.route_state.setText("Проверяется")
         self.route_reason.setText("")
         self.route_reason.setVisible(False)
         self.route_detail.setText("")
+        self.route_more.setVisible(False)
+        self.route_more.setChecked(False)
         self.route_card.setVisible(True)
         self.set_status("Загрузка…")
         if job["gallery"] and job["total"]:
@@ -1051,6 +1059,9 @@ class Window(QMainWindow):
         if pm:
             pct = float(pm.group(1))
             item = r.get("item")
+            r["pct"] = pct
+            if not item:
+                self.refresh_list()
             if item:
                 self.bar_overall(item[0], item[1], pct / 100)
             else:
