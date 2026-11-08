@@ -4,7 +4,7 @@
 
 ![RouteDL](docs/demo.gif)
 
-A video, audio and image-gallery downloader that **picks the network route automatically**. It combines [yt-dlp](https://github.com/yt-dlp/yt-dlp) (video/audio), [gallery-dl](https://github.com/mikf/gallery-dl) (galleries) and ffmpeg, and when a site does not open directly it finds a working route **on your own computer, with no third-party servers**.
+A video, audio and image-gallery downloader that **picks the network route automatically**. It combines [yt-dlp](https://github.com/yt-dlp/yt-dlp) (video/audio), [gallery-dl](https://codeberg.org/mikf/gallery-dl) (galleries) and ffmpeg, and when a site does not open directly it finds a working route **on your own computer, with no third-party servers**.
 
 > **Status: early release (v0.1).** Windows GUI + CLI. License: GPL-3.0.
 
@@ -60,6 +60,7 @@ Files go to `downloads\` next to the script. Optional `routedl.json`: `{"downloa
 - A local strategy changes how the connection is made, not the address, so sites that block by IP or country stay blocked. Backup nodes can help, but they are public and anonymous.
 - Logins and cookies are intentionally **not supported** (privacy). Age-restricted and private videos will not download.
 - Windows only for now. No signed installer yet.
+- imx.to: gallery-dl 1.32.19 cannot read this site's pages (fixed upstream, waiting for the next gallery-dl release).
 
 ## Help wanted
 
