@@ -5,6 +5,7 @@ from datetime import datetime
 from urllib.parse import urlsplit
 
 import probe_nodes as pn
+import routedl_sel as sel
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 T0 = time.time()
@@ -333,6 +334,8 @@ def gdl_hosts(ctx, proxy, flag):
                            env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))
     except (OSError, subprocess.TimeoutExpired):
         return {}
+    if flag == ["-g"] and url_list(r.stdout):  # список элементов пригодится окну без повторного запроса
+        ctx["g_text"] = r.stdout
     return hosts_from_urls(r.stdout, HOST_LIMIT)
 
 
@@ -420,7 +423,7 @@ def pick_tool(url):
     return ("yt" if yt else "gallery" if gd else None), yt, gd
 
 
-def build_cmd(tool, url, proxy, audio, cover, quality, info=False, playlist=False, chunk=True, force=False):
+def build_cmd(tool, url, proxy, audio, cover, quality, info=False, playlist=False, chunk=True, force=False, select=None):
     t = "25" if proxy else "8"
     r = "3" if proxy else "1"
     if tool == "yt":
@@ -458,6 +461,8 @@ def build_cmd(tool, url, proxy, audio, cover, quality, info=False, playlist=Fals
     else:
         cmd = [sys.executable, "-m", "gallery_dl", "--http-timeout", t, "-R", r]
         cmd += ["-G"] if info else ["-d", os.path.join(DOWNLOADS, "gallery")]
+        if select and not info:
+            cmd += select
     if proxy:
         cmd += ["--proxy", proxy]
     return cmd + [url]
@@ -536,10 +541,12 @@ def run_job(ctx, proxy):
         cmd = build_cmd(ctx["tool"], ctx["url"], proxy, None, False, ctx["quality"], info=True)
         rc, text, files = run(cmd, "info", first, skip_json=True)
         ctx["info_text"] = text
+        if ctx["tool"] == "gallery":  # второй короткий запрос: элементы страницы без разрешения вложенных ссылок
+            ctx["entries_text"] = ctx.get("g_text") or run([x if x != "-G" else "-g" for x in cmd], "info", first, skip_json=True)[1]
         return rc, text
     chunk = ctx["tool"] == "yt" and not ctx["audio"]
     cmd = build_cmd(ctx["tool"], ctx["url"], proxy, ctx["audio"], ctx["cover"], ctx["quality"],
-                    playlist=ctx["playlist"], chunk=chunk)
+                    playlist=ctx["playlist"], chunk=chunk, select=ctx.get("select"))
     rc, text, files = run(cmd, ctx["tool"], first)
     if chunk and "Conflicting range" in text:
         log("поток HLS несовместим с докачкой кусками: повторяю без неё")
@@ -765,9 +772,24 @@ def summarize_info(text):
     return out
 
 
-def count_info(text):
-    n = sum(1 for l in text.splitlines() if l.lstrip("| ").startswith("http"))
-    return {"tool": "gallery", "count": n or None}
+def url_list(text):
+    """Адреса из вывода gallery-dl -g/-G по порядку (префикс «| », шум и не-http строки отбрасываются)."""
+    return [m.group(1) for m in (URL_LINE.match(l.strip()) for l in text.splitlines()) if m]
+
+
+def gallery_info(entries_text, files_text, limit=1000):
+    """Контракт галереи для окна. entries = список -g (элементы страницы), files = список -G (реальные файлы).
+    granularity "file": элементов столько же, сколько файлов, выбор по номерам возможен;
+    иначе "all" (контейнер или недоступные элементы): только вся галерея.
+    select: "child-range" для вложенных (-g не равен -G), "range" для плоских."""
+    entries, files = url_list(entries_text), url_list(files_text)
+    nested = bool(entries) and entries != files
+    mode = "file" if files and len(entries) == len(files) else "all"
+    out = {"tool": "gallery", "entries": len(entries), "count": len(files) or None, "granularity": mode,
+           "select": "child-range" if nested else "range", "truncated": len(files) > limit}
+    if mode == "file":
+        out["items"] = files[:limit]
+    return out
 
 
 def write_report(ctx, domain, rc, start):
@@ -896,6 +918,9 @@ def main():
     ap.add_argument("--report", action="store_true", help="показать последние запуски (маршруты, стратегии, тайминги)")
     ap.add_argument("--selftest", action="store_true", help="проверить сеть по нескольким сайтам (без загрузок)")
     ap.add_argument("--redact", action="store_true", help="с --report: скрыть названия сайтов")
+    ap.add_argument("--select", help="галерея: номера файлов из списка --info, например 1-3,5")
+    ap.add_argument("--select-by", choices=["range", "child-range"], default="range",
+                    help="галерея: каким ключом gallery-dl выбирать (значение select из --info)")
     a = ap.parse_args()
     if a.report:
         print_report(a.redact)
@@ -906,6 +931,8 @@ def main():
         ap.error("нужна ссылка")
     if not a.url.lower().startswith(("http://", "https://")):
         ap.error("ссылка должна начинаться с http:// или https://")
+    if a.select and not sel.valid_select(a.select):
+        ap.error("--select: формат 1-3,5 (номера с единицы)")
     os.makedirs(DOWNLOADS, exist_ok=True)
     free = shutil.disk_usage(DOWNLOADS).free
     if not a.info and free < MIN_FREE:
@@ -931,7 +958,8 @@ def main():
            "domain": domain, "origin": f"https://{host}/", "refresh": a.refresh,
            "force_chain": a.chain, "chain": a.chain, "cached_chain": False, "want_foreign": False,
            "trace": [], "strategy": None, "cc": None,
-           "info": a.info, "playlist": a.playlist, "info_text": ""}
+           "info": a.info, "playlist": a.playlist, "info_text": "",
+           "select": ([f"--{a.select_by}", a.select] if a.select and tool == "gallery" else None)}
 
     if not net_ok(host):
         log("нет подключения к интернету или не работает сеть (это не проблема программы)")
@@ -966,8 +994,9 @@ def main():
             ts = entry["ts"] if (cached and step == cached) else time.time()
             cache[domain] = {"route": step, "chain": chain, "ts": ts}
         save_json(CACHE, cache)
-    if a.info and rc == 0:
-        res = summarize_info(ctx.get("info_text", "")) if tool == "yt" else count_info(ctx.get("info_text", ""))
+    if a.info and (rc == 0 or (tool == "gallery" and ctx.get("info_text"))):
+        res = (summarize_info(ctx.get("info_text", "")) if tool == "yt"
+               else gallery_info(ctx.get("entries_text", ""), ctx.get("info_text", "")))
         print("[RouteDL-INFO] " + json.dumps(res or {}, ensure_ascii=False), flush=True)
     if step is None and rc != 0:
         log("сайт не открывается ни одним из маршрутов")
