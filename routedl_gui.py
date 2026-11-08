@@ -14,9 +14,9 @@ import subprocess
 import sys
 import time
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, QTimer, QUrl
+from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QPalette, QPixmap
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QHBoxLayout,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QToolButton, QVBoxLayout, QWidget)
 
@@ -209,11 +209,17 @@ def apply_theme(app, dark=True):
     app.setPalette(th.palette(t))
     font = QFont()
     font.setFamilies(list(th.UI_FONTS))
-    font.setPointSize(10)
+    font.setPointSizeF(th.UI_PT)
     app.setFont(font)
     app.setStyleSheet(th.qss(t))
     HINT_COLOR, OK_COLOR, ERR_COLOR = t["warn"], t["ok"], t["err"]
     GREEN_BAR = th.progress_qss(t)
+
+
+def make_card():
+    f = QFrame()
+    f.setObjectName("card")
+    return f
 
 
 class Window(QMainWindow):
@@ -221,7 +227,7 @@ class Window(QMainWindow):
         super().__init__()
         self.setWindowTitle("RouteDL")
         self.setWindowIcon(QIcon(QPixmap.fromImage(draw_icon(256))))
-        self.resize(900, 760)
+        self.resize(920, 620)
         self.dl = None            # процесс текущей загрузки
         self.cur = None           # задание, которое сейчас качается
         self.run = {}             # состояние текущей загрузки: gallery, total, done, item
@@ -246,27 +252,67 @@ class Window(QMainWindow):
         root = QWidget()
         self.setCentralWidget(root)
         lay = QVBoxLayout(root)
+        self.main_lay = lay
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(12)
 
-        top = QHBoxLayout()
-        top.addStretch(1)
+        # шапка: знак и имя слева, состояние маршрута и переключатели справа
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        logo = QLabel()
+        logo.setPixmap(QPixmap.fromImage(draw_icon(96)).scaled(30, 30, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        name = QLabel("RouteDL")
+        name.setObjectName("h1")
+        self.badge = TLabel()
+        self.set_badge("маршрут не выбран", GREY)
         self.theme_btn = QPushButton()
+        self.theme_btn.setObjectName("quiet")
         self.theme_btn.clicked.connect(self.toggle_theme)
         self.lang_btn = QPushButton()
+        self.lang_btn.setObjectName("quiet")
         self.lang_btn.clicked.connect(self.toggle_lang)
-        top.addWidget(self.theme_btn)
-        top.addWidget(self.lang_btn)
-        lay.addLayout(top)
+        head.addWidget(logo)
+        head.addWidget(name)
+        head.addStretch(1)
+        head.addWidget(self.badge)
+        head.addWidget(self.theme_btn)
+        head.addWidget(self.lang_btn)
+        lay.addLayout(head)
+
+        # ссылка и главная кнопка (D1: «Проверить ссылку» / «Скачать» / «Скачать N файлов»)
+        urow = QHBoxLayout()
+        urow.setSpacing(8)
         self.url = QLineEdit()
         self.url.returnPressed.connect(self.add_job)
         self.url.textChanged.connect(self.on_url_changed)
-        lay.addWidget(self.url)
+        self.go = TButton("Скачать")
+        self.go.setObjectName("primary")
+        self.go.setMinimumHeight(38)
+        self.go.setToolTip("Скачать. Несколько ссылок встанут в очередь и пойдут по одной")
+        self.go.clicked.connect(self.add_job)
+        urow.addWidget(self.url, 1)
+        urow.addWidget(self.go)
+        lay.addLayout(urow)
 
+        self.retry = TButton("Повторить через резервные узлы…")
+        self.retry.clicked.connect(self.retry_with_nodes)
+        self.retry.setVisible(False)
+        lay.addWidget(self.retry)
+        self.resume = TButton("Продолжить восстановленную очередь")
+        self.resume.clicked.connect(self.resume_queue)
+        self.resume.setVisible(False)
+        lay.addWidget(self.resume)
+
+        # карточка содержимого: название, плейлист, тип, качества, аудио
+        self.content_card = make_card()
+        cv = QVBoxLayout(self.content_card)
+        cv.setContentsMargins(14, 12, 14, 12)
+        cv.setSpacing(8)
         self.title_lbl = TLabel("")
+        self.title_lbl.setObjectName("title")
         self.title_lbl.setWordWrap(True)
-        self.title_lbl.setStyleSheet("font-weight:bold;")
-        lay.addWidget(self.title_lbl)
+        cv.addWidget(self.title_lbl)
 
-        # плейлист
         self.pl_row = QWidget()
         pl = QHBoxLayout(self.pl_row)
         pl.setContentsMargins(0, 0, 0, 0)
@@ -276,10 +322,9 @@ class Window(QMainWindow):
         self.pl_check.toggled.connect(self.update_go)
         pl.addWidget(self.pl_label, 1)
         pl.addWidget(self.pl_check)
-        lay.addWidget(self.pl_row)
+        cv.addWidget(self.pl_row)
         self.pl_row.setVisible(False)
 
-        # тип
         self.type_row = QWidget()
         row = QHBoxLayout(self.type_row)
         row.setContentsMargins(0, 0, 0, 0)
@@ -289,9 +334,8 @@ class Window(QMainWindow):
         self.type.currentIndexChanged.connect(self.on_type_changed)
         row.addWidget(self.type)
         row.addStretch(1)
-        lay.addWidget(self.type_row)
+        cv.addWidget(self.type_row)
 
-        # видео: качества
         self.video_panel = QWidget()
         vp = QHBoxLayout(self.video_panel)
         vp.setContentsMargins(0, 0, 0, 0)
@@ -312,7 +356,7 @@ class Window(QMainWindow):
             vp.addWidget(b)
         auto.setChecked(True)
         vp.addStretch(1)
-        lay.addWidget(self.video_panel)
+        cv.addWidget(self.video_panel)
 
         # аудио: формат выбирается сам (MP3, а если источник без потерь, то как в источнике)
         self.audio_panel = QWidget()
@@ -326,14 +370,77 @@ class Window(QMainWindow):
         ap.addWidget(self.audio_hint)
         self.cover = TCheck("Встроить обложку (только MP3)")
         ap.addWidget(self.cover)
-        lay.addWidget(self.audio_panel)
+        cv.addWidget(self.audio_panel)
         self.audio_panel.setVisible(False)
+        lay.addWidget(self.content_card)
+        self.content_card.setVisible(False)
 
-        # кнопки
-        btns = QHBoxLayout()
-        self.go = TButton("Скачать")
-        self.go.setToolTip("Скачать. Несколько ссылок встанут в очередь и пойдут по одной")
-        self.go.clicked.connect(self.add_job)
+        # карточка маршрута: состояние, причина выбора, подробности по раскрытию
+        self.route_card = make_card()
+        rv = QVBoxLayout(self.route_card)
+        rv.setContentsMargins(14, 10, 14, 10)
+        rv.setSpacing(4)
+        rtop = QHBoxLayout()
+        self.route_state = TLabel("Маршрут не выбран")
+        self.route_state.setObjectName("title")
+        self.route_more = TButton("Подробности")
+        self.route_more.setObjectName("quiet")
+        self.route_more.setCheckable(True)
+        rtop.addWidget(self.route_state, 1)
+        rtop.addWidget(self.route_more)
+        self.route_reason = TLabel("")
+        self.route_reason.setObjectName("secondary")
+        self.route_reason.setWordWrap(True)
+        self.route_reason.setVisible(False)
+        self.route_detail = TLabel("")
+        self.route_detail.setObjectName("secondary")
+        self.route_detail.setWordWrap(True)
+        self.route_detail.setVisible(False)
+        self.route_more.toggled.connect(self.route_detail.setVisible)
+        rv.addLayout(rtop)
+        rv.addWidget(self.route_reason)
+        rv.addWidget(self.route_detail)
+        lay.addWidget(self.route_card)
+        self.route_card.setVisible(False)
+
+        # очередь
+        self.q_box = make_card()
+        qv = QVBoxLayout(self.q_box)
+        qv.setContentsMargins(14, 12, 14, 12)
+        qv.setSpacing(8)
+        qhead = QHBoxLayout()
+        qtitle = TLabel("Очередь")
+        qtitle.setObjectName("title")
+        self.rm_btn = TButton("Убрать выбранное")
+        self.rm_btn.setObjectName("quiet")
+        self.rm_btn.setToolTip("Ожидающее убирается из очереди, текущая загрузка отменяется")
+        self.rm_btn.clicked.connect(self.remove_selected)
+        self.clear_btn = TButton("Очистить завершённые")
+        self.clear_btn.setObjectName("quiet")
+        self.clear_btn.clicked.connect(self.clear_done)
+        qhead.addWidget(qtitle, 1)
+        qhead.addWidget(self.rm_btn)
+        qhead.addWidget(self.clear_btn)
+        qv.addLayout(qhead)
+        self.qlist = QListWidget()
+        self.qlist.setMinimumHeight(90)
+        qv.addWidget(self.qlist)
+        lay.addWidget(self.q_box)
+        self.q_box.setVisible(False)
+
+        # ход загрузки: статус, полоса, отмена и папка
+        self.prog_card = make_card()
+        pv = QVBoxLayout(self.prog_card)
+        pv.setContentsMargins(14, 12, 14, 12)
+        pv.setSpacing(8)
+        self.status = TLabel("Готов к работе")
+        self.status.setWordWrap(True)
+        pv.addWidget(self.status)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 100)
+        self.bar.setValue(0)
+        pv.addWidget(self.bar)
+        arow = QHBoxLayout()
         self.cancel = TButton("Отмена")
         self.cancel.setToolTip("Отменить текущую загрузку (очередь продолжится)")
         self.cancel.clicked.connect(self.stop)
@@ -345,81 +452,60 @@ class Window(QMainWindow):
         menu = QMenu(self.open_btn)
         self.folder_act = menu.addAction("Изменить папку загрузок…", self.choose_folder)
         self.open_btn.setMenu(menu)
+        arow.addWidget(self.cancel)
+        arow.addWidget(self.open_btn)
+        arow.addStretch(1)
+        pv.addLayout(arow)
+        lay.addWidget(self.prog_card)
+
+        # диагностика: свёрнута по умолчанию, раскрывается сама при сбое
+        self.diag_btn = TButton("▸ Диагностика")
+        self.diag_btn.setObjectName("quiet")
+        self.diag_btn.setCheckable(True)
+        self.diag_btn.toggled.connect(self.toggle_diag)
+        drow0 = QHBoxLayout()
+        drow0.addWidget(self.diag_btn)
+        drow0.addStretch(1)
+        lay.addLayout(drow0)
+        self.diag_box = QWidget()
+        dv = QVBoxLayout(self.diag_box)
+        dv.setContentsMargins(0, 0, 0, 0)
+        dv.setSpacing(8)
+        drow = QHBoxLayout()
         self.rep_btn = TButton("Отчёт")
         self.rep_btn.setToolTip("Скопировать анонимный отчёт о последних запусках (для issue)")
         self.rep_btn.clicked.connect(self.copy_report)
-        self.nodes = TCheck("Резервные узлы (по умолчанию выключено)")
-        self.nodes.setToolTip("Публичные анонимные узлы. Нужны, только если сайт отказывает по IP или стране.")
-        btns.addWidget(self.go)
-        btns.addWidget(self.cancel)
-        btns.addWidget(self.open_btn)
-        btns.addWidget(self.rep_btn)
         self.upd = None
         self.upd_btn = TButton("Обновить движки")
         self.upd_btn.setToolTip("Обновить yt-dlp и gallery-dl: сайты ломают их раз в 1-3 недели")
         self.upd_btn.clicked.connect(self.update_engines)
-        btns.addWidget(self.upd_btn)
         self.st = None
         self.st_btn = TButton("Тест сети")
         self.st_btn.setToolTip("Проверить, какие сайты открываются напрямую и где помогает обход. Результат копируется в буфер")
         self.st_btn.clicked.connect(self.run_selftest)
-        btns.addWidget(self.st_btn)
-        btns.addSpacing(12)
-        btns.addWidget(self.nodes)
-        btns.addStretch(1)
-        lay.addLayout(btns)
-
-        self.retry = TButton("Повторить через резервные узлы…")
-        self.retry.clicked.connect(self.retry_with_nodes)
-        self.retry.setVisible(False)
-        lay.addWidget(self.retry)
-        self.resume = TButton("Продолжить восстановленную очередь")
-        self.resume.clicked.connect(self.resume_queue)
-        self.resume.setVisible(False)
-        lay.addWidget(self.resume)
-
-        # очередь
-        self.q_box = QWidget()
-        qv = QVBoxLayout(self.q_box)
-        qv.setContentsMargins(0, 0, 0, 0)
-        self.qlist = QListWidget()
-        self.qlist.setMaximumHeight(110)
-        qv.addWidget(self.qlist)
-        qrow = QHBoxLayout()
-        self.rm_btn = TButton("Убрать выбранное")
-        self.rm_btn.setToolTip("Ожидающее убирается из очереди, текущая загрузка отменяется")
-        self.rm_btn.clicked.connect(self.remove_selected)
-        self.clear_btn = TButton("Очистить завершённые")
-        self.clear_btn.clicked.connect(self.clear_done)
-        qrow.addWidget(self.rm_btn)
-        qrow.addWidget(self.clear_btn)
-        qrow.addStretch(1)
-        qv.addLayout(qrow)
-        lay.addWidget(self.q_box)
-        self.q_box.setVisible(False)
-
-        info = QHBoxLayout()
-        self.badge = TLabel()
-        self.set_badge("маршрут не выбран", GREY)
-        self.status = TLabel("Готов к работе")
-        self.status.setWordWrap(True)
-        info.addWidget(self.badge)
-        info.addWidget(self.status, 1)
-        lay.addLayout(info)
-
-        self.bar = QProgressBar()
-        self.bar.setRange(0, 100)
-        self.bar.setValue(0)
-        lay.addWidget(self.bar)
-
+        self.nodes = TCheck("Резервные узлы (по умолчанию выключено)")
+        self.nodes.setToolTip("Публичные анонимные узлы. Нужны, только если сайт отказывает по IP или стране.")
+        drow.addWidget(self.rep_btn)
+        drow.addWidget(self.upd_btn)
+        drow.addWidget(self.st_btn)
+        drow.addSpacing(12)
+        drow.addWidget(self.nodes)
+        drow.addStretch(1)
+        dv.addLayout(drow)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(3000)
+        self.log.setMinimumHeight(130)
         mono = QFont()
         mono.setFamilies(list(th.MONO_FONTS))
         mono.setStyleHint(QFont.Monospace)
         self.log.setFont(mono)
-        lay.addWidget(self.log, 1)
+        dv.addWidget(self.log, 1)
+        lay.addWidget(self.diag_box)
+        self.diag_idx = lay.indexOf(self.diag_box)
+        lay.addStretch(1)
+        self.spacer_idx = lay.count() - 1
+        self.toggle_diag(False)
 
         self.info_timer = QTimer(self)
         self.info_timer.setSingleShot(True)
@@ -433,6 +519,39 @@ class Window(QMainWindow):
         self.load_queue()
         self.dark = load_cfg().get("theme") != "light"
         self.retranslate()
+
+    # ---------- карточки ----------
+    def toggle_diag(self, on):
+        self.diag_btn.setText(f"{'▾' if on else '▸'} Диагностика")
+        self.diag_box.setVisible(on)
+        self.main_lay.setStretch(self.diag_idx, 1 if on else 0)
+        self.main_lay.setStretch(self.spacer_idx, 0 if on else 1)
+
+    def route_event(self, line):
+        """Карточка маршрута: состояние и причина по строкам лога ядра (протокол ядра не меняется)."""
+        m = ROUTE_RE.search(line)
+        if m:
+            route = m.group(1)
+            state = ("Прямое соединение" if route.startswith("напрямую")
+                     else "Локальный обход" if route.startswith("локальный DPI") else "Резервные узлы")
+            self.route_state.setText(state)
+            self.route_card.setVisible(True)
+            return
+        mh = re.search(r"хост (.+) недоступен напрямую", line)
+        ms = re.search(r"стратегия(?: из кэша)?: (.+?)(?: \(подошло|$)", line)
+        if mh:
+            self.route_reason.setText(f"Прямое соединение не прошло проверку: недоступен хост {mh.group(1)}")
+        elif "напрямую: нет соединения с сайтом" in line:
+            self.route_reason.setText("Сайт не открылся напрямую")
+        elif "ни одна стратегия не сработала" in line:
+            self.route_reason.setText("Ни одна стратегия обхода не открыла сайт")
+        elif "сайт не открывается ни одним из маршрутов" in line:
+            self.route_state.setText("Не удалось подключиться")
+            self.route_reason.setText("Сайт не открывается ни одним из маршрутов")
+        elif ms:
+            self.route_detail.setText(f"Стратегия: {ms.group(1)}")
+        if self.route_reason.text():
+            self.route_reason.setVisible(True)
 
     # ---------- оформление ----------
     def set_badge(self, text, color):
@@ -454,6 +573,14 @@ class Window(QMainWindow):
     def update_go(self, *_):
         blocked = not self.pl_row.isHidden() and not self.pl_check.isChecked()
         self.go.setEnabled(not blocked)
+        url = self.url.text().strip()
+        if valid_url(url) and url != self.info_done_url:
+            self.go.setText("Проверить ссылку")
+        elif self.gallery and self.total:
+            self.go.setText(f"Скачать {self.total} файлов")
+        else:
+            self.go.setText("Скачать")
+        self.content_card.setVisible(valid_url(url))
 
     # ---------- полоса прогресса ----------
     def bar_plain(self):
@@ -628,6 +755,11 @@ class Window(QMainWindow):
         self.run = {"gallery": job["gallery"], "total": job["total"], "done": 0, "item": None}
         self.log.clear()
         self.set_badge("подбор маршрута", GREY)
+        self.route_state.setText("Проверяется")
+        self.route_reason.setText("")
+        self.route_reason.setVisible(False)
+        self.route_detail.setText("")
+        self.route_card.setVisible(True)
         self.set_status("Загрузка…")
         if job["gallery"] and job["total"]:
             self.bar_scale(job["total"])
@@ -686,6 +818,7 @@ class Window(QMainWindow):
     def on_url_changed(self, _text):
         self.want_add = False
         self.info_timer.start(800)
+        self.update_go()
 
     # ---------- сведения о ссылке ----------
     def reset_info(self):
@@ -889,6 +1022,8 @@ class Window(QMainWindow):
                 if route.startswith(key):
                     self.set_badge(label, color)
                     break
+        if kind == "dl":
+            self.route_event(line)
         r = self.run
         if kind == "dl" and r.get("gallery") and (FILE_RE.match(line) or line.startswith("# ")):
             r["done"] += 1  # скачанный файл или уже существующий («# путь»)
@@ -942,6 +1077,7 @@ class Window(QMainWindow):
         if kind == "info":
             self.info = None
             self.info_done_url = self.info_for
+            self.update_go()
             QTimer.singleShot(0, self.after_info)
             if self.info_data is None:
                 self.info_url = ""
@@ -966,6 +1102,7 @@ class Window(QMainWindow):
         else:
             state = "fail"
             self.finish_bar(False)
+            self.diag_btn.setChecked(True)  # причина видна в логе
             if "резервные узлы выключены" in text:
                 self.set_status("Сайт отказал по IP или стране. Можно попробовать резервные узлы.", HINT_COLOR)
                 self.retry_job = job

@@ -6,14 +6,15 @@ from PySide6.QtGui import QColor, QPalette
 
 UI_FONTS = ("Segoe UI Variable", "Segoe UI")
 MONO_FONTS = ("Cascadia Code", "Consolas")
+UI_PT = 10.5
 RADIUS = 8
 
 DARK = {"bg": "#0D1117", "surface": "#161D27", "inset": "#1D2735", "text": "#E6EDF3", "text2": "#8B98A7",
-        "text3": "#5B6776", "accent": "#3B82F6", "ok": "#22C55E", "warn": "#F59E0B", "err": "#EF4444",
-        "border": "#2B3646", "bar": "#16A34A"}
+        "text3": "#6B7A8C", "accent": "#3B82F6", "accent_hover": "#2563EB", "ok": "#22C55E", "warn": "#F59E0B",
+        "err": "#EF4444", "border": "#2B3646", "bar": "#16A34A"}
 LIGHT = {"bg": "#F6F8FA", "surface": "#FFFFFF", "inset": "#EEF1F5", "text": "#1F2328", "text2": "#59636E",
-         "text3": "#8C959F", "accent": "#2563EB", "ok": "#15803D", "warn": "#B45309", "err": "#DC2626",
-         "border": "#D0D7DE", "bar": "#15803D"}
+         "text3": "#7A838D", "accent": "#2563EB", "accent_hover": "#1D4ED8", "ok": "#15803D", "warn": "#B45309",
+         "err": "#DC2626", "border": "#D0D7DE", "bar": "#15803D"}
 
 
 def tokens(dark=True):
@@ -37,6 +38,10 @@ def palette(t):
 QSS = Template("""
 QMainWindow { background: $bg; }
 QToolTip { background: $surface; color: $text; border: 1px solid $border; padding: 4px; }
+QLabel#h1 { font-size: 16pt; font-weight: 700; }
+QLabel#title { font-size: 11.5pt; font-weight: 600; }
+QLabel#secondary { color: $text2; }
+QFrame#card { background: $surface; border: 1px solid $border; border-radius: ${r}px; }
 QLineEdit { background: $inset; border: 1px solid $border; border-radius: ${r}px; padding: 8px 10px;
             selection-background-color: $accent; }
 QLineEdit:focus { border: 1px solid $accent; }
@@ -45,6 +50,20 @@ QPushButton:hover { border-color: $accent; }
 QPushButton:pressed { background: $inset; }
 QPushButton:disabled { color: $text3; background: $bg; border-color: $border; }
 QPushButton:checked { background: $accent; border-color: $accent; color: #FFFFFF; font-weight: bold; }
+QPushButton#primary { background: $accent; border-color: $accent; color: #FFFFFF; font-weight: 600; padding: 8px 22px; }
+QPushButton#primary:hover { background: $accent_hover; border-color: $accent_hover; }
+QPushButton#primary:disabled { background: $inset; border-color: $border; color: $text3; }
+QPushButton#quiet { background: transparent; border: 1px solid transparent; color: $text2; padding: 4px 10px; }
+QPushButton#quiet:hover { color: $text; border-color: $border; }
+QPushButton#quiet:checked { background: transparent; border-color: transparent; color: $text; font-weight: normal; }
+QToolButton { background: $inset; border: 1px solid $border; border-radius: ${r}px; padding: 6px 26px 6px 14px; }
+QToolButton:hover { border-color: $accent; }
+QToolButton::menu-button { border: none; width: 22px; }
+QFrame#card QPushButton { background: $inset; }
+QFrame#card QPushButton:checked { background: $accent; border-color: $accent; color: #FFFFFF; font-weight: bold; }
+QFrame#card QPushButton:disabled { background: $surface; color: $text3; }
+QFrame#card QPushButton#quiet { background: transparent; border-color: transparent; color: $text2; }
+QFrame#card QPushButton#quiet:hover { color: $text; border-color: $border; }
 QPlainTextEdit, QListWidget { background: $inset; border: 1px solid $border; border-radius: ${r}px; padding: 6px; }
 QListWidget::item { padding: 3px 4px; }
 QListWidget::item:selected { background: $accent; color: #FFFFFF; border-radius: 4px; }

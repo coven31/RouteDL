@@ -19,7 +19,7 @@ checkpoint.md
 build/
 dist/
 *.spec
-
+patch*.py
 apply_patch*.py
 desktop.ini
 
@@ -36,3 +36,5 @@ suite_summary.txt
 *.tmp
 *.xlsx
 runtime/
+
+patch*.py
