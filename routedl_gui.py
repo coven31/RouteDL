@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QToolButton, QVBoxLayout, QWidget)
 
 from routedl_icon import draw_icon
+import routedl_theme as th
 import routedl_i18n as i18n
 from routedl_i18n import L, tr, tr_line, tr_title
 from PySide6.QtCore import QLocale
@@ -109,16 +110,16 @@ PERCENT_RE = re.compile(r"^\[download\]\s+(\d+(?:\.\d+)?)%")
 ITEM_RE = re.compile(r"^\[download\]\s+Downloading item (\d+) of (\d+)")
 FILE_RE = re.compile(r"^[A-Za-z]:\\")
 BADGES = [
-    ("напрямую", "Напрямую", "#2e7d32"),
-    ("локальный DPI", "Обход DPI", "#1565c0"),
-    ("через узлы", "Резервные узлы", "#ef6c00"),
+    ("напрямую", "Напрямую", "#15803D"),
+    ("локальный DPI", "Обход DPI", "#1D4ED8"),
+    ("через узлы", "Резервные узлы", "#B45309"),
 ]
 MARK = {"wait": "⏳", "run": "▶", "ok": "✔", "fail": "✖", "cancel": "■"}
-GREY = "#555555"
-HINT_COLOR = "#ffa726"
-OK_COLOR = "#66bb6a"
-GREEN_BAR = ("QProgressBar {border:1px solid #444; border-radius:3px; text-align:center; background:#1e1e1e;}"
-             "QProgressBar::chunk {background:#2e7d32;}")
+GREY = "#475569"
+HINT_COLOR = th.DARK["warn"]
+OK_COLOR = th.DARK["ok"]
+ERR_COLOR = th.DARK["err"]
+GREEN_BAR = th.progress_qss(th.DARK)
 NODES_WARNING = ("Резервные узлы это публичные анонимные серверы.\n\n"
                  "Через них не передаются логины и cookies, но не вводите там пароли и личные данные.\n\n"
                  "Повторить загрузку через них один раз?")
@@ -201,50 +202,18 @@ def downloads_dir():
     return os.path.join(BASE, "downloads")
 
 
-def apply_dark(app):
-    app.setStyle("Fusion")
-    p = QPalette()
-    p.setColor(QPalette.Window, QColor(37, 37, 38))
-    p.setColor(QPalette.WindowText, QColor(230, 230, 230))
-    p.setColor(QPalette.Base, QColor(30, 30, 30))
-    p.setColor(QPalette.AlternateBase, QColor(45, 45, 48))
-    p.setColor(QPalette.Text, QColor(230, 230, 230))
-    p.setColor(QPalette.Button, QColor(55, 55, 60))
-    p.setColor(QPalette.ButtonText, QColor(230, 230, 230))
-    p.setColor(QPalette.Highlight, QColor(21, 101, 192))
-    p.setColor(QPalette.HighlightedText, QColor(255, 255, 255))
-    p.setColor(QPalette.PlaceholderText, QColor(140, 140, 140))
-    p.setColor(QPalette.Disabled, QPalette.Text, QColor(120, 120, 120))
-    p.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(105, 105, 105))
-    app.setPalette(p)
-
-
 def apply_theme(app, dark=True):
-    global HINT_COLOR, OK_COLOR, GREEN_BAR
-    if dark:
-        apply_dark(app)
-        HINT_COLOR, OK_COLOR, bar_bg = "#ffa726", "#66bb6a", "#1e1e1e"
-    else:
-        app.setStyle("Fusion")
-        p = QPalette()
-        p.setColor(QPalette.Window, QColor(243, 243, 243))
-        p.setColor(QPalette.WindowText, QColor(25, 25, 25))
-        p.setColor(QPalette.Base, QColor(255, 255, 255))
-        p.setColor(QPalette.AlternateBase, QColor(235, 235, 235))
-        p.setColor(QPalette.Text, QColor(25, 25, 25))
-        p.setColor(QPalette.Button, QColor(228, 228, 228))
-        p.setColor(QPalette.ButtonText, QColor(25, 25, 25))
-        p.setColor(QPalette.Highlight, QColor(21, 101, 192))
-        p.setColor(QPalette.HighlightedText, QColor(255, 255, 255))
-        p.setColor(QPalette.PlaceholderText, QColor(120, 120, 120))
-        p.setColor(QPalette.ToolTipBase, QColor(255, 255, 225))
-        p.setColor(QPalette.ToolTipText, QColor(25, 25, 25))
-        p.setColor(QPalette.Disabled, QPalette.Text, QColor(150, 150, 150))
-        p.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(160, 160, 160))
-        app.setPalette(p)
-        HINT_COLOR, OK_COLOR, bar_bg = "#e65100", "#2e7d32", "#ffffff"
-    GREEN_BAR = ("QProgressBar {border:1px solid #888; border-radius:3px; text-align:center; background:%s;}"
-                 "QProgressBar::chunk {background:#2e7d32;}" % bar_bg)
+    global HINT_COLOR, OK_COLOR, ERR_COLOR, GREEN_BAR
+    t = th.tokens(dark)
+    app.setStyle("Fusion")
+    app.setPalette(th.palette(t))
+    font = QFont()
+    font.setFamilies(list(th.UI_FONTS))
+    font.setPointSize(10)
+    app.setFont(font)
+    app.setStyleSheet(th.qss(t))
+    HINT_COLOR, OK_COLOR, ERR_COLOR = t["warn"], t["ok"], t["err"]
+    GREEN_BAR = th.progress_qss(t)
 
 
 class Window(QMainWindow):
@@ -339,7 +308,6 @@ class Window(QMainWindow):
             self.q_buttons[val] = b
         for b in self.q_buttons.values():
             b.setCheckable(True)
-            b.setStyleSheet("QPushButton:checked {background:#1565c0; color:white; font-weight:bold;}")
             self.q_group.addButton(b)
             vp.addWidget(b)
         auto.setChecked(True)
@@ -447,7 +415,8 @@ class Window(QMainWindow):
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(3000)
-        mono = QFont("Consolas")
+        mono = QFont()
+        mono.setFamilies(list(th.MONO_FONTS))
         mono.setStyleHint(QFont.Monospace)
         self.log.setFont(mono)
         lay.addWidget(self.log, 1)
@@ -587,10 +556,10 @@ class Window(QMainWindow):
     def build_job(self):
         url = self.url.text().strip()
         if not valid_url(url):
-            self.set_status("Вставьте ссылку, начинающуюся с http:// или https://", "#ef5350")
+            self.set_status("Вставьте ссылку, начинающуюся с http:// или https://", ERR_COLOR)
             return None
         if not os.path.exists(CLI):
-            self.set_status(f"Не найден {CLI}", "#ef5350")
+            self.set_status(f"Не найден {CLI}", ERR_COLOR)
             return None
         args = ["-u", CLI, url]
         audio = not self.gallery and self.type.currentIndex() == 1
@@ -1003,17 +972,17 @@ class Window(QMainWindow):
                 self.retry.setText("Повторить через резервные узлы: " + (job["title"][:50] if job else ""))
                 self.retry.setVisible(True)
             elif code == 5:
-                self.set_status("Не хватает места на диске: освободите место и повторите", "#ef5350")
+                self.set_status("Не хватает места на диске: освободите место и повторите", ERR_COLOR)
             elif code == 3:
-                self.set_status("Нет интернета или не работает сеть: проверьте подключение", "#ef5350")
+                self.set_status("Нет интернета или не работает сеть: проверьте подключение", ERR_COLOR)
             elif code == 2 and "ни один движок" in text:
-                self.set_status("Эта ссылка не поддерживается", "#ef5350")
+                self.set_status("Эта ссылка не поддерживается", ERR_COLOR)
             elif "stalled" in text and "нет прогресса" in text:
-                self.set_status("Нет прогресса, загрузка прервана", "#ef5350")
+                self.set_status("Нет прогресса, загрузка прервана", ERR_COLOR)
             elif explain(text):
-                self.set_status(explain(text) + " Подробности в логе.", "#ef5350")
+                self.set_status(explain(text) + " Подробности в логе.", ERR_COLOR)
             else:
-                self.set_status(f"Ошибка (код {code}), подробности в логе", "#ef5350")
+                self.set_status(f"Ошибка (код {code}), подробности в логе", ERR_COLOR)
         if job is not None:
             job["state"] = state
         self.refresh_list()
@@ -1072,7 +1041,7 @@ class Window(QMainWindow):
             v = ""
         msg = ("Движки обновлены: " + v) if code == 0 else "Не удалось обновить движки (сеть или pip)"
         self.append(msg)
-        self.set_status(msg, OK_COLOR if code == 0 else "#ef5350", hold=True)
+        self.set_status(msg, OK_COLOR if code == 0 else ERR_COLOR, hold=True)
 
     def retranslate(self):
         for cls in (TLabel, TButton, TCheck):
@@ -1137,7 +1106,7 @@ class Window(QMainWindow):
         self.st_btn.setEnabled(True)
         out = bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace").strip()
         if not out:
-            self.set_status("Не удалось выполнить проверку сети", "#ef5350", hold=True)
+            self.set_status("Не удалось выполнить проверку сети", ERR_COLOR, hold=True)
             return
         for line in out.splitlines():
             self.append(line)
