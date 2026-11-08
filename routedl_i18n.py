@@ -134,6 +134,8 @@ EN = {
         "The site has probably changed its protection. Click “Update engines” and retry.",
     "Не найден ffmpeg: запустите install.bat.": "ffmpeg not found: run install.bat.",
     "Поток защищён DRM: скачать его нельзя.": "The stream is DRM-protected: it cannot be downloaded.",
+    "Страница картинки не найдена: файл удалён или gallery-dl не читает разметку сайта. Нажмите «Обновить движки» и повторите.":
+        "The image page was not found: the file was removed or gallery-dl cannot read the site's markup. Click “Update engines” and retry.",
 }
 
 _PAT = [

@@ -138,6 +138,7 @@ EXPLAIN = [
     (r"ffmpeg.{0,40}not found|ffmpeg is not installed", "Не найден ffmpeg: запустите install.bat."),
     (r"Unable to extract|Signature extraction failed|nsig extraction failed|JavaScript runtime",
      "Сайт, вероятно, сменил защиту. Нажмите «Обновить движки» и повторите."),
+    (r"Requested image could not be found", "Страница картинки не найдена: файл удалён или gallery-dl не читает разметку сайта. Нажмите «Обновить движки» и повторите."),
     (r"DRM", "Поток защищён DRM: скачать его нельзя."),
 ]
 
