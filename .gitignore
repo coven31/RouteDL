@@ -38,3 +38,4 @@ suite_summary.txt
 runtime/
 
 patch*.py
+tests/test_gallery.py
