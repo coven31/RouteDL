@@ -27,3 +27,12 @@ def compress_ranges(indices):
             start = n
         prev = n
     return ",".join(out)
+
+
+def expand_select(s):
+    """«1-3,5» -> [1, 2, 3, 5]: номера по возрастанию, без повторов."""
+    out = set()
+    for part in s.split(","):
+        a, _, b = part.partition("-")
+        out.update(range(int(a), int(b or a) + 1))
+    return sorted(out)

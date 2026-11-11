@@ -1,4 +1,4 @@
-import argparse, hashlib, json, os, random, re, shutil, socket, subprocess, sys, threading, time
+import argparse, hashlib, json, os, random, re, shutil, socket, subprocess, sys, tempfile, threading, time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -423,7 +423,7 @@ def pick_tool(url):
     return ("yt" if yt else "gallery" if gd else None), yt, gd
 
 
-def build_cmd(tool, url, proxy, audio, cover, quality, info=False, playlist=False, chunk=True, force=False, select=None):
+def build_cmd(tool, url, proxy, audio, cover, quality, info=False, playlist=False, chunk=True, force=False, select=None, events=None):
     t = "25" if proxy else "8"
     r = "3" if proxy else "1"
     if tool == "yt":
@@ -463,6 +463,9 @@ def build_cmd(tool, url, proxy, audio, cover, quality, info=False, playlist=Fals
         cmd += ["-G"] if info else ["-d", os.path.join(DOWNLOADS, "gallery")]
         if select and not info:
             cmd += select
+        if events and not info:  # итог по событиям gallery-dl (см. finish_gallery)
+            for ev_name, ev_tag in EVENT_TAGS.items():
+                cmd += ["--Print-to-file", f"{ev_name}:{ev_tag}|{{_path}}", events]
     if proxy:
         cmd += ["--proxy", proxy]
     return cmd + [url]
@@ -476,7 +479,7 @@ def kill_tree(p):
         p.kill()
 
 
-def run(cmd, tool, first=None, skip_json=False):
+def run(cmd, tool, first=None, skip_json=False, events=None):
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          encoding="utf-8", errors="replace", env=env)
@@ -486,6 +489,12 @@ def run(cmd, tool, first=None, skip_json=False):
     def watchdog():
         while p.poll() is None:
             time.sleep(2)
+            if events:  # событие A или S это прогресс, даже если gallery-dl не печатает пути
+                done = count_done(events)
+                if done != state.get("ev_done", 0):
+                    state["ev_done"] = done
+                    state["last"] = time.time()
+                    state["seen"] = True
             limit = POST_STALL if state["post"] else (stall if (state["seen"] or not first) else first)
             if time.time() - state["last"] > limit:
                 state["killed"] = True
@@ -535,6 +544,153 @@ def run(cmd, tool, first=None, skip_json=False):
     return p.returncode, text, files
 
 
+EVENT_DIR = os.path.join(tempfile.gettempdir(), "routedl_events")
+EVENT_TAGS = {"prepare": "P", "after": "A", "skip": "S", "error": "E"}
+
+
+def new_event_log(folder):
+    """Путь нового, ещё не существующего файла событий (свежий на каждое задание). Старые файлы (больше суток) удаляются."""
+    os.makedirs(folder, exist_ok=True)
+    try:
+        for f in os.listdir(folder):
+            p = os.path.join(folder, f)
+            if f.startswith("events_") and time.time() - os.path.getmtime(p) > 86400:
+                os.remove(p)
+    except OSError:
+        pass
+    while True:
+        p = os.path.join(folder, f"events_{os.getpid()}_{time.time_ns()}_{random.randrange(10 ** 6)}.log")
+        if not os.path.exists(p):
+            return p
+
+
+def drop_log(path):
+    if path:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def parse_events(text):
+    """Строки «P|…» (prepare, открывает элемент), «A|путь» (сохранён), «S|путь» (пропущен), «E|путь» (ошибка файла).
+    Возвращает (элементы, число итоговых событий без элемента). Путь prepare не используется: это каталог или путь предыдущего файла."""
+    items, orphans = [], 0
+    for line in text.splitlines():
+        tag, sep, path = line.partition("|")
+        if not sep or tag not in ("P", "A", "S", "E"):
+            continue
+        if tag == "P":
+            items.append({"ev": []})
+        elif items:
+            items[-1]["ev"].append((tag, path.rstrip("\r")))
+        else:
+            orphans += 1
+    return items, orphans
+
+
+def _file_size(p):
+    try:
+        return os.path.getsize(p)
+    except OSError:
+        return 0
+
+
+def classify_events(items, selected, exists=os.path.isfile, size=_file_size, norm=os.path.normcase):
+    """Итог по элементам. Источник истины: итоговое событие элемента (последнее из A/S/E) и его путь.
+    saved: A и файл есть, размер больше 0. skipped_collision: один итоговый путь у нескольких элементов (первый A остаётся saved).
+    skipped_existing: S, путь только у одного элемента. failed: E с установленным путём файла (не каталог, не пусто).
+    unconfirmed: нет итогового события, A без файла, E без пути, а также выбранное, для чего не было даже prepare.
+    Ошибки из текстового вывода сюда не входят: надёжной привязки к элементу у них нет."""
+    res = dict(saved=0, skipped_existing=0, skipped_collision=0, failed=0, unconfirmed=0)
+    term = [it["ev"][-1] if it["ev"] else None for it in items]
+    groups = {}
+    for t in term:
+        if t and t[0] in ("A", "S") and t[1]:
+            groups[norm(t[1])] = groups.get(norm(t[1]), 0) + 1
+    saved = set()
+    for t in term:
+        if t is None:
+            res["unconfirmed"] += 1
+            continue
+        tag, path = t
+        key = norm(path) if path else ""
+        if tag == "A":
+            if not path or not exists(path) or size(path) <= 0:
+                res["unconfirmed"] += 1
+            elif key in saved:
+                res["skipped_collision"] += 1
+            else:
+                saved.add(key)
+                res["saved"] += 1
+        elif tag == "S":
+            if not path:
+                res["unconfirmed"] += 1
+            elif groups[key] >= 2:
+                res["skipped_collision"] += 1
+            else:
+                res["skipped_existing"] += 1
+        elif path and not path.endswith(("/", "\\")):
+            res["failed"] += 1
+        else:
+            res["unconfirmed"] += 1
+    res["unconfirmed"] += max(0, selected - len(items))
+    return res
+
+
+def result_exit(res, selected):
+    """0 только если каждый выбранный элемент сохранён или штатно пропущен как уже существующий, иначе 7."""
+    ok = (res["failed"] == 0 and res["skipped_collision"] == 0 and res["unconfirmed"] == 0
+          and res["saved"] + res["skipped_existing"] == selected)
+    return 0 if ok else 7
+
+
+def count_done(path):
+    """Сколько итоговых событий A/S уже записано (для сторожевого таймера: prepare прогрессом не считается)."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return sum(1 for line in f if line.startswith(("A|", "S|")))
+    except OSError:
+        return 0
+
+
+def fresh_events(cmd, old, ctx):
+    """Для повторного прохода: новый файл событий, старый удаляется."""
+    if not old:
+        return cmd, old
+    new = new_event_log(EVENT_DIR)
+    drop_log(old)
+    ctx["events_log"] = new
+    return [new if x == old else x for x in cmd], new
+
+
+def finish_gallery(ctx, rc):
+    """Итог загрузки галереи по событиям: печатает [RouteDL-RESULT], при rc 0 и неполном результате возвращает 7.
+    Расчёт идёт после лестницы маршрутов: код 7 не запускает повторный подбор маршрута."""
+    path = ctx.get("events_log")
+    if not path:
+        return rc
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        text = ""
+    items, _orphans = parse_events(text)
+    selected = len(sel.expand_select(ctx["select"][1])) if ctx.get("select") else len(items)
+    res = classify_events(items, selected)
+    print("[RouteDL-RESULT] " + json.dumps(dict(res, selected=selected), ensure_ascii=False), flush=True)
+    drop_log(path)
+    ctx["events_log"] = None
+    if rc == 0 and result_exit(res, selected) == 7:
+        log(f"результат неполный: сохранено {res['saved']}, уже было {res['skipped_existing']}, "
+            f"пропущено из-за одинаковых имён {res['skipped_collision']}, не удалось {res['failed']}, "
+            f"не подтверждено {res['unconfirmed']} из {selected}")
+        if res["skipped_collision"]:
+            log("у файлов совпали имена, сохранён только первый из группы; повторная загрузка этого не исправит")
+        return 7
+    return rc
+
+
 def run_job(ctx, proxy):
     first = None if ctx.get("final") else FIRST_STALL
     if ctx["info"]:
@@ -545,9 +701,19 @@ def run_job(ctx, proxy):
             ctx["entries_text"] = ctx.get("g_text") or run([x if x != "-G" else "-g" for x in cmd], "info", first, skip_json=True)[1]
         return rc, text
     chunk = ctx["tool"] == "yt" and not ctx["audio"]
+    drop_log(ctx.get("events_log"))
+    ev = new_event_log(EVENT_DIR) if ctx["tool"] == "gallery" else None
+    ctx["events_log"] = ev
     cmd = build_cmd(ctx["tool"], ctx["url"], proxy, ctx["audio"], ctx["cover"], ctx["quality"],
-                    playlist=ctx["playlist"], chunk=chunk, select=ctx.get("select"))
-    rc, text, files = run(cmd, ctx["tool"], first)
+                    playlist=ctx["playlist"], chunk=chunk, select=ctx.get("select"), events=ev)
+    rc, text, files = run(cmd, ctx["tool"], first, events=ev)
+    if ev and rc != 0 and re.search(r"unrecognized arguments|--Print-to-file", text):
+        log("эта версия gallery-dl не поддерживает события: итог по файлам недоступен")
+        drop_log(ev)
+        ev = ctx["events_log"] = None
+        cmd = build_cmd(ctx["tool"], ctx["url"], proxy, ctx["audio"], ctx["cover"], ctx["quality"],
+                        playlist=ctx["playlist"], chunk=chunk, select=ctx.get("select"))
+        rc, text, files = run(cmd, ctx["tool"], first)
     if chunk and "Conflicting range" in text:
         log("поток HLS несовместим с докачкой кусками: повторяю без неё")
         cmd = build_cmd(ctx["tool"], ctx["url"], proxy, ctx["audio"], ctx["cover"], ctx["quality"],
@@ -558,7 +724,8 @@ def run_job(ctx, proxy):
             and "Failed to download" in text:
         passes += 1
         log(f"докачка пропущенных файлов (проход {passes})")
-        rc, text, files = run(cmd, ctx["tool"], first)
+        cmd, ev = fresh_events(cmd, ev, ctx)
+        rc, text, files = run(cmd, ctx["tool"], first, events=ev)
     if rc != 0 and ctx["tool"] == "yt" and ctx.get("final") and NET_RE.search(err_lines(text)):
         log("последний маршрут не справился: повторяю осторожно (1 поток, таймаут 30 с)")
         gentle = cmd[:-1] + ["-N", "1", "--socket-timeout", "30", "--retries", "3", "--extractor-retries", "3"] + cmd[-1:]
@@ -931,7 +1098,7 @@ def main():
         ap.error("нужна ссылка")
     if not a.url.lower().startswith(("http://", "https://")):
         ap.error("ссылка должна начинаться с http:// или https://")
-    if a.select and not sel.valid_select(a.select):
+    if a.select is not None and not sel.valid_select(a.select):
         ap.error("--select: формат 1-3,5 (номера с единицы)")
     os.makedirs(DOWNLOADS, exist_ok=True)
     free = shutil.disk_usage(DOWNLOADS).free
@@ -994,6 +1161,8 @@ def main():
             ts = entry["ts"] if (cached and step == cached) else time.time()
             cache[domain] = {"route": step, "chain": chain, "ts": ts}
         save_json(CACHE, cache)
+    if not a.info and tool == "gallery":
+        rc = finish_gallery(ctx, rc)
     if a.info and (rc == 0 or (tool == "gallery" and ctx.get("info_text"))):
         res = (summarize_info(ctx.get("info_text", "")) if tool == "yt"
                else gallery_info(ctx.get("entries_text", ""), ctx.get("info_text", "")))
