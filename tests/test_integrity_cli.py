@@ -11,6 +11,8 @@ log = os.environ.get("FAKE_LOG")
 if log:
     open(log, "a").write(" ".join(a) + "\n")
 mode = os.environ.get("FAKE_MODE", "collide")
+if "--print-to-file" in a:
+    sys.exit(0)  # P2 dry run: no files, no events
 def opt(n):
     return a[a.index(n) + 1] if n in a else None
 def expand(s):
@@ -147,7 +149,7 @@ class E2E(unittest.TestCase):
 
     def calls(self, needle):
         with open(os.environ["FAKE_LOG"]) as f:
-            return [l for l in f.read().splitlines() if needle in l]
+            return [l for l in f.read().splitlines() if needle in l and "--print-to-file" not in l]
 
     def test_collision_gives_7_and_runs_once(self):
         rc, out = self.main(mode="collide")

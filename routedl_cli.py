@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 import probe_nodes as pn
 import routedl_sel as sel
+import routedl_names as nm
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 T0 = time.time()
@@ -423,7 +424,7 @@ def pick_tool(url):
     return ("yt" if yt else "gallery" if gd else None), yt, gd
 
 
-def build_cmd(tool, url, proxy, audio, cover, quality, info=False, playlist=False, chunk=True, force=False, select=None, events=None):
+def build_cmd(tool, url, proxy, audio, cover, quality, info=False, playlist=False, chunk=True, force=False, select=None, events=None, config=None):
     t = "25" if proxy else "8"
     r = "3" if proxy else "1"
     if tool == "yt":
@@ -463,6 +464,8 @@ def build_cmd(tool, url, proxy, audio, cover, quality, info=False, playlist=Fals
         cmd += ["-G"] if info else ["-d", os.path.join(DOWNLOADS, "gallery")]
         if select and not info:
             cmd += select
+        if config and not info:  # правило имён P2
+            cmd += ["-c", config]
         if events and not info:  # итог по событиям gallery-dl (см. finish_gallery)
             for ev_name, ev_tag in EVENT_TAGS.items():
                 cmd += ["--Print-to-file", f"{ev_name}:{ev_tag}|{{_path}}", events]
@@ -546,6 +549,7 @@ def run(cmd, tool, first=None, skip_json=False, events=None):
 
 EVENT_DIR = os.path.join(tempfile.gettempdir(), "routedl_events")
 EVENT_TAGS = {"prepare": "P", "after": "A", "skip": "S", "error": "E"}
+NAMES_CACHE_DIR = os.path.join(tempfile.gettempdir(), "routedl_names")  # планы имён галерей (P2), сутки
 
 
 def new_event_log(folder):
@@ -554,7 +558,7 @@ def new_event_log(folder):
     try:
         for f in os.listdir(folder):
             p = os.path.join(folder, f)
-            if f.startswith("events_") and time.time() - os.path.getmtime(p) > 86400:
+            if f.startswith(("events_", "names_")) and time.time() - os.path.getmtime(p) > 86400:
                 os.remove(p)
     except OSError:
         pass
@@ -691,6 +695,77 @@ def finish_gallery(ctx, rc):
     return rc
 
 
+NAMES_PROBE_TIMEOUT = 300
+
+
+def plan_key(url):
+    """Ключ кэша плана имён (P3 заменит его подписью списка)."""
+    return "u:" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:12]
+
+
+def probe_names(ctx, proxy):
+    """Холостой проход по ВСЕЙ галерее: итоговые пути и ключи без загрузки. None, если проход не удался.
+    Каталог пустой и временный: уже скачанные файлы не превращают события «after» в «skip»."""
+    ev = new_event_log(EVENT_DIR)
+    tmp = tempfile.mkdtemp(prefix="routedl_probe_")
+    cmd = [sys.executable, "-m", "gallery_dl", "--http-timeout", "25" if proxy else "8", "-R", "3" if proxy else "1",
+           "-d", tmp, "--print-to-file", nm.PROBE_EVENT, ev]
+    if proxy:
+        cmd += ["--proxy", proxy]
+    try:
+        try:
+            r = subprocess.run(cmd + [ctx["url"]], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=NAMES_PROBE_TIMEOUT, creationflags=pn.NO_WINDOW,
+                               env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        try:
+            with open(ev, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            text = ""
+        entries = nm.parse_probe(text)
+        if r.returncode != 0 and not entries:
+            return None
+        return nm.make_plan(entries)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        drop_log(ev)
+
+
+def names_plan(ctx, proxy):
+    """План имён галереи: из кэша (сутки) или холостым проходом. Неудача не кэшируется."""
+    if ctx.get("names_plan") is not None:
+        return ctx["names_plan"]
+    key = plan_key(ctx["url"])
+    plan = nm.cache_get(NAMES_CACHE_DIR, key)
+    if plan is None:
+        plan = probe_names(ctx, proxy)
+        if plan is not None:
+            try:
+                nm.cache_put(NAMES_CACHE_DIR, key, plan)
+            except OSError:
+                pass
+    ctx["names_plan"] = plan
+    return plan
+
+
+def names_setup(ctx, proxy):
+    """Правило имён для загрузки: путь файла настроек для gallery-dl (-c) или None."""
+    plan = names_plan(ctx, proxy)
+    if plan is None:
+        log("имена файлов: план не получен, загрузка без переименования")
+        return None
+    if plan["rule"]:
+        log(f"имена файлов: одинаковые имена у {plan['lost']} файлов, добавляю к именам ключ {plan['key']}")
+        os.makedirs(EVENT_DIR, exist_ok=True)
+        return nm.write_settings(os.path.join(EVENT_DIR, f"names_{os.getpid()}_{time.time_ns()}.json"), plan["rule"])
+    if plan["warnings"]:
+        log(f"имена файлов: из-за одинаковых имён не сохранятся {plan['lost']} файлов (нет уникального ключа), "
+            f"сохранится только первый из группы")
+    return None
+
+
 def run_job(ctx, proxy):
     first = None if ctx.get("final") else FIRST_STALL
     if ctx["info"]:
@@ -699,20 +774,24 @@ def run_job(ctx, proxy):
         ctx["info_text"] = text
         if ctx["tool"] == "gallery":  # второй короткий запрос: элементы страницы без разрешения вложенных ссылок
             ctx["entries_text"] = ctx.get("g_text") or run([x if x != "-G" else "-g" for x in cmd], "info", first, skip_json=True)[1]
+        if ctx["tool"] == "gallery" and rc == 0:
+            names_plan(ctx, proxy)  # план имён для --info; кэш общий с загрузкой
         return rc, text
     chunk = ctx["tool"] == "yt" and not ctx["audio"]
     drop_log(ctx.get("events_log"))
     ev = new_event_log(EVENT_DIR) if ctx["tool"] == "gallery" else None
     ctx["events_log"] = ev
+    drop_log(ctx.get("names_cfg"))
+    cfg = ctx["names_cfg"] = names_setup(ctx, proxy) if ctx["tool"] == "gallery" else None
     cmd = build_cmd(ctx["tool"], ctx["url"], proxy, ctx["audio"], ctx["cover"], ctx["quality"],
-                    playlist=ctx["playlist"], chunk=chunk, select=ctx.get("select"), events=ev)
+                    playlist=ctx["playlist"], chunk=chunk, select=ctx.get("select"), events=ev, config=cfg)
     rc, text, files = run(cmd, ctx["tool"], first, events=ev)
     if ev and rc != 0 and re.search(r"unrecognized arguments|--Print-to-file", text):
         log("эта версия gallery-dl не поддерживает события: итог по файлам недоступен")
         drop_log(ev)
         ev = ctx["events_log"] = None
         cmd = build_cmd(ctx["tool"], ctx["url"], proxy, ctx["audio"], ctx["cover"], ctx["quality"],
-                        playlist=ctx["playlist"], chunk=chunk, select=ctx.get("select"))
+                        playlist=ctx["playlist"], chunk=chunk, select=ctx.get("select"), config=cfg)
         rc, text, files = run(cmd, ctx["tool"], first)
     if chunk and "Conflicting range" in text:
         log("поток HLS несовместим с докачкой кусками: повторяю без неё")
@@ -1162,10 +1241,15 @@ def main():
             cache[domain] = {"route": step, "chain": chain, "ts": ts}
         save_json(CACHE, cache)
     if not a.info and tool == "gallery":
+        drop_log(ctx.pop("names_cfg", None))
         rc = finish_gallery(ctx, rc)
     if a.info and (rc == 0 or (tool == "gallery" and ctx.get("info_text"))):
         res = (summarize_info(ctx.get("info_text", "")) if tool == "yt"
                else gallery_info(ctx.get("entries_text", ""), ctx.get("info_text", "")))
+        plan = ctx.get("names_plan")
+        if tool == "gallery" and isinstance(res, dict):
+            res["name_key"] = plan["key"] if plan else None
+            res["warnings"] = list(plan["warnings"]) if plan else []
         print("[RouteDL-INFO] " + json.dumps(res or {}, ensure_ascii=False), flush=True)
     if step is None and rc != 0:
         log("сайт не открывается ни одним из маршрутов")
