@@ -13,6 +13,9 @@
 import contextlib, io, json, os, shutil, sys, tempfile, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import routedl_cli as c
+import routedl_sig as sg
+
+SIG_C = sg.make_sig("c", [f"http://127.0.0.1:9/page{k}" for k in range(1, 6)])  # список -g подставного gallery-dl
 
 FAKE = r'''
 import json, os, sys
@@ -218,20 +221,20 @@ class E2E(unittest.TestCase):
         self.assertEqual(self.files(), [f"img_{k}.jpg" for k in range(1, 6)])
 
     def test_probe_is_whole_gallery_and_writes_nothing(self):
-        self.main("--select", "2-3", "--select-by", "child-range", mode="collide")
+        self.main("--select", "2-3", "--expect-sig", SIG_C, mode="collide")
         (probe,) = self.probes()
         self.assertNotIn("--child-range", probe)
         self.assertNotIn("--range", probe)
         self.assertNotIn("--Print-to-file", probe)
 
     def test_selection_uses_full_plan(self):
-        rc, out = self.main("--select", "2-3", "--select-by", "child-range", mode="collide")
+        rc, out = self.main("--select", "2-3", "--expect-sig", SIG_C, mode="collide")
         r = self.result(out)
         self.assertEqual((rc, r["selected"], r["saved"]), (0, 2, 2))
         self.assertEqual(self.files(), ["img_tok2.jpg", "img_tok3.jpg"])
 
     def test_names_stable_between_selections(self):
-        self.main("--select", "1", "--select-by", "child-range", mode="collide")
+        self.main("--select", "1", "--expect-sig", SIG_C, mode="collide")
         rc, out = self.main(mode="collide")
         r = self.result(out)
         self.assertEqual(rc, 0)

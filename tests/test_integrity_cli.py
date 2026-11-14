@@ -3,6 +3,9 @@
 import contextlib, io, json, os, shutil, sys, tempfile, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import routedl_cli as c
+import routedl_sig as sg
+
+SIG_C = sg.make_sig("c", [f"http://127.0.0.1:9/page{k}" for k in range(1, 6)])  # список -g подставного gallery-dl
 
 FAKE = r'''
 import os, sys
@@ -166,7 +169,7 @@ class E2E(unittest.TestCase):
         self.assertEqual(self.result(out)["saved"], 5)
 
     def test_select_counts_only_selected(self):
-        rc, out = self.main("--select", "2-3", "--select-by", "child-range", mode="unique")
+        rc, out = self.main("--select", "2-3", "--expect-sig", SIG_C, mode="unique")
         r = self.result(out)
         self.assertEqual((rc, r["selected"], r["saved"]), (0, 2, 2))
         self.assertTrue(self.calls("--child-range 2-3"))

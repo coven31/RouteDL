@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 import probe_nodes as pn
 import routedl_sel as sel
 import routedl_names as nm
+import routedl_sig as sg
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 T0 = time.time()
@@ -482,7 +483,8 @@ def kill_tree(p):
         p.kill()
 
 
-def run(cmd, tool, first=None, skip_json=False, events=None):
+def run(cmd, tool, first=None, skip_json=False, events=None, progress=None):
+    prog = None if progress is None else {"done": 0, "of": progress.get("of"), "t": time.time()}
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          encoding="utf-8", errors="replace", env=env)
@@ -511,6 +513,11 @@ def run(cmd, tool, first=None, skip_json=False, events=None):
         if not (skip_json and line.startswith(("{", "http", "| "))):
             print(line, end="")
         lines.append(line)
+        if prog is not None and URL_LINE.match(line.strip()):  # прогресс получения списка: не чаще раза в секунду
+            prog["done"] += 1
+            if time.time() - prog["t"] >= 1:
+                prog["t"] = time.time()
+                print("[RouteDL-PROGRESS] " + json.dumps({"done": prog["done"], "of": prog["of"]}), flush=True)
         if line.startswith(POST_MARKS):
             state["post"] = True
         elif line.startswith(("[download]", "[info]")):
@@ -766,19 +773,43 @@ def names_setup(ctx, proxy):
     return None
 
 
+def list_sig(ctx, proxy, first):
+    """Подпись текущего списка галереи в режиме ожидаемой подписи: (подпись, rc, текст).
+    Полным считается только список при коде 0 (оборванный список выглядит целым). Пустой список даёт подпись ""."""
+    mode = ctx["sig_mode"]
+    cmd = build_cmd("gallery", ctx["url"], proxy, None, False, ctx["quality"], info=True)
+    if mode == "c":
+        cmd = [x if x != "-G" else "-g" for x in cmd]
+    rc, text, _files = run(cmd, "info", first, skip_json=True)
+    if rc != 0:
+        return None, rc, text
+    urls = url_list(text)
+    return (sg.make_sig(mode, urls) if urls else ""), 0, text
+
+
 def run_job(ctx, proxy):
     first = None if ctx.get("final") else FIRST_STALL
     if ctx["info"]:
         cmd = build_cmd(ctx["tool"], ctx["url"], proxy, None, False, ctx["quality"], info=True)
-        rc, text, files = run(cmd, "info", first, skip_json=True)
-        ctx["info_text"] = text
-        if ctx["tool"] == "gallery":  # второй короткий запрос: элементы страницы без разрешения вложенных ссылок
+        prog = None
+        if ctx["tool"] == "gallery":  # сначала короткий запрос: элементы страницы (число для прогресса и подпись), затем файлы
             ctx["entries_text"] = ctx.get("g_text") or run([x if x != "-G" else "-g" for x in cmd], "info", first, skip_json=True)[1]
+            prog = {"of": len(url_list(ctx["entries_text"])) or None}
+        rc, text, files = run(cmd, "info", first, skip_json=True, progress=prog)
+        ctx["info_text"] = text
         if ctx["tool"] == "gallery" and rc == 0:
             names_plan(ctx, proxy)  # план имён для --info; кэш общий с загрузкой
         return rc, text
     chunk = ctx["tool"] == "yt" and not ctx["audio"]
     drop_log(ctx.get("events_log"))
+    ctx["events_log"] = None
+    if ctx["tool"] == "gallery" and ctx.get("expect_sig"):  # защита от изменения галереи: список до загрузки
+        sig, rc0, text0 = list_sig(ctx, proxy, first)
+        if rc0 != 0:
+            return rc0, text0
+        if sig != ctx["expect_sig"]:
+            ctx["sig_changed"] = "before"
+            return 6, ""
     ev = new_event_log(EVENT_DIR) if ctx["tool"] == "gallery" else None
     ctx["events_log"] = ev
     drop_log(ctx.get("names_cfg"))
@@ -809,6 +840,12 @@ def run_job(ctx, proxy):
         log("последний маршрут не справился: повторяю осторожно (1 поток, таймаут 30 с)")
         gentle = cmd[:-1] + ["-N", "1", "--socket-timeout", "30", "--retries", "3", "--extractor-retries", "3"] + cmd[-1:]
         rc, text, files = run(gentle, ctx["tool"], first)
+    if rc == 0 and ctx["tool"] == "gallery" and ctx.get("expect_sig"):  # список после загрузки
+        sig, rc1, _text = list_sig(ctx, proxy, first)
+        if rc1 != 0:
+            log("галерея: не удалось перепроверить список после загрузки")
+        elif sig != ctx["expect_sig"]:
+            ctx["sig_changed"] = "after"
     return rc, text
 
 
@@ -1030,11 +1067,13 @@ def gallery_info(entries_text, files_text, limit=1000):
     select: "child-range" для вложенных (-g не равен -G), "range" для плоских."""
     entries, files = url_list(entries_text), url_list(files_text)
     nested = bool(entries) and entries != files
-    mode = "file" if files and len(entries) == len(files) else "all"
+    truncated = len(files) > limit or len(entries) > limit
+    mode = "file" if files and len(entries) == len(files) and not truncated else "all"
     out = {"tool": "gallery", "entries": len(entries), "count": len(files) or None, "granularity": mode,
-           "select": "child-range" if nested else "range", "truncated": len(files) > limit}
-    if mode == "file":
-        out["items"] = files[:limit]
+           "select": "child-range" if nested else "range", "truncated": truncated}
+    if mode == "file":  # обрезанный список даёт режим «вся галерея»: ни items, ни подписи
+        out["items"] = files
+        out["sig"] = sg.make_sig("c", entries) if nested else sg.make_sig("r", files)
     return out
 
 
@@ -1165,8 +1204,7 @@ def main():
     ap.add_argument("--selftest", action="store_true", help="проверить сеть по нескольким сайтам (без загрузок)")
     ap.add_argument("--redact", action="store_true", help="с --report: скрыть названия сайтов")
     ap.add_argument("--select", help="галерея: номера файлов из списка --info, например 1-3,5")
-    ap.add_argument("--select-by", choices=["range", "child-range"], default="range",
-                    help="галерея: каким ключом gallery-dl выбирать (значение select из --info)")
+    ap.add_argument("--expect-sig", help="галерея: подпись списка из --info (поле sig), нужна для --select; режим выбора берётся из префикса c: или r:")
     a = ap.parse_args()
     if a.report:
         print_report(a.redact)
@@ -1179,6 +1217,12 @@ def main():
         ap.error("ссылка должна начинаться с http:// или https://")
     if a.select is not None and not sel.valid_select(a.select):
         ap.error("--select: формат 1-3,5 (номера с единицы)")
+    if a.select is not None and a.expect_sig is None:
+        ap.error("--select требует --expect-sig (подпись из --info)")
+    if a.expect_sig is not None and a.select is None:
+        ap.error("--expect-sig используется только вместе с --select")
+    if a.expect_sig is not None and not sg.valid_sig(a.expect_sig):
+        ap.error("--expect-sig: формат c:0123456789ab или r:0123456789ab")
     os.makedirs(DOWNLOADS, exist_ok=True)
     free = shutil.disk_usage(DOWNLOADS).free
     if not a.info and free < MIN_FREE:
@@ -1205,7 +1249,9 @@ def main():
            "force_chain": a.chain, "chain": a.chain, "cached_chain": False, "want_foreign": False,
            "trace": [], "strategy": None, "cc": None,
            "info": a.info, "playlist": a.playlist, "info_text": "",
-           "select": ([f"--{a.select_by}", a.select] if a.select and tool == "gallery" else None)}
+           "select": ([sg.mode_flag(a.expect_sig), a.select] if a.select and tool == "gallery" else None),
+           "expect_sig": a.expect_sig if a.select and tool == "gallery" else None,
+           "sig_mode": sg.parse_sig(a.expect_sig)[0] if a.expect_sig else None}
 
     if not net_ok(host):
         log("нет подключения к интернету или не работает сеть (это не проблема программы)")
@@ -1228,7 +1274,7 @@ def main():
     start = seq.index(cached) if cached in seq else 0
 
     rc, step, chain = ladder(seq, start, ctx)
-    if rc not in (0, 5) and start > 0 and not ctx.get("perm"):
+    if rc not in (0, 5, 6) and start > 0 and not ctx.get("perm"):
         log("запомненный маршрут не сработал, начинаю с прямого")
         cache.pop(domain, None)
         ctx["cached_chain"] = False
@@ -1243,6 +1289,11 @@ def main():
     if not a.info and tool == "gallery":
         drop_log(ctx.pop("names_cfg", None))
         rc = finish_gallery(ctx, rc)
+        if ctx.get("sig_changed") == "before":
+            log("галерея изменилась до начала загрузки: обновите сведения и повторите")
+        elif ctx.get("sig_changed") == "after" and rc in (0, 7):
+            log("галерея изменилась во время загрузки: проверьте файлы")
+            rc = 6
     if a.info and (rc == 0 or (tool == "gallery" and ctx.get("info_text"))):
         res = (summarize_info(ctx.get("info_text", "")) if tool == "yt"
                else gallery_info(ctx.get("entries_text", ""), ctx.get("info_text", "")))
@@ -1253,7 +1304,7 @@ def main():
         print("[RouteDL-INFO] " + json.dumps(res or {}, ensure_ascii=False), flush=True)
     if step is None and rc != 0:
         log("сайт не открывается ни одним из маршрутов")
-    elif rc not in (0, 5) and ctx.get("bad_hosts") and not ctx.get("perm"):
+    elif rc not in (0, 5, 6) and ctx.get("bad_hosts") and not ctx.get("perm"):
         log(f"не получено; при проверке не открылись хосты: {', '.join(ctx['bad_hosts'])}")
     if not a.info:
         write_report(ctx, domain, rc, cached)
