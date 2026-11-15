@@ -14,15 +14,16 @@ import subprocess
 import sys
 import time
 
-from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QTimer, QUrl
+from PySide6.QtCore import QSize, Qt, QProcess, QProcessEnvironment, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QPalette, QPixmap
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout,
-                               QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
+                               QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QToolButton, QVBoxLayout, QWidget)
 
 from routedl_icon import draw_icon
 import routedl_theme as th
 import routedl_i18n as i18n
+import routedl_gsel as gs
 from routedl_i18n import L, tr, tr_line, tr_title
 from PySide6.QtCore import QLocale
 
@@ -120,6 +121,7 @@ HINT_COLOR = th.DARK["warn"]
 OK_COLOR = th.DARK["ok"]
 ERR_COLOR = th.DARK["err"]
 GREEN_BAR = th.progress_qss(th.DARK)
+GAL_TILE_W, GAL_TILE_H = 170, 34  # плитка галереи; число плиток в ряду зависит от ширины окна
 NODES_WARNING = ("Резервные узлы это публичные анонимные серверы.\n\n"
                  "Через них не передаются логины и cookies, но не вводите там пароли и личные данные.\n\n"
                  "Повторить загрузку через них один раз?")
@@ -247,6 +249,7 @@ class Window(QMainWindow):
         self.type_forced = False  # «Видео» заблокировано, т.к. у ссылки нет видеодорожки
         self.gallery = False      # текущая ссылка в поле это галерея изображений
         self.total = 0            # сколько файлов в галерее (0 = неизвестно)
+        self.gsel = None          # модель выбора файлов галереи (routedl_gsel) по последним сведениям
         self.last_sub = ""        # video / audio / gallery: что открывать кнопкой «Открыть папку»
         self.last_clip = ""
         self.saved_q = None       # что записано в queue.json
@@ -377,6 +380,42 @@ class Window(QMainWindow):
         self.audio_panel.setVisible(False)
         lay.addWidget(self.content_card)
         self.content_card.setVisible(False)
+
+        # карточка выбора файлов галереи (R3a): плитки, счётчик, «выбрать все» / «снять выбор»
+        self.gal_card = make_card()
+        gv = QVBoxLayout(self.gal_card)
+        gv.setContentsMargins(14, 12, 14, 12)
+        gv.setSpacing(8)
+        ghead = QHBoxLayout()
+        self.gal_count = TLabel("")
+        self.gal_count.setObjectName("title")
+        self.gal_all = TButton("Выбрать все")
+        self.gal_all.setObjectName("quiet")
+        self.gal_all.clicked.connect(self.gal_select_all)
+        self.gal_none = TButton("Снять выбор")
+        self.gal_none.setObjectName("quiet")
+        self.gal_none.clicked.connect(self.gal_select_none)
+        ghead.addWidget(self.gal_count, 1)
+        ghead.addWidget(self.gal_all)
+        ghead.addWidget(self.gal_none)
+        gv.addLayout(ghead)
+        self.gal_list = QListWidget()
+        self.gal_list.setViewMode(QListView.ViewMode.IconMode)
+        self.gal_list.setResizeMode(QListView.ResizeMode.Adjust)
+        self.gal_list.setMovement(QListView.Movement.Static)
+        self.gal_list.setWrapping(True)
+        self.gal_list.setUniformItemSizes(True)
+        self.gal_list.setGridSize(QSize(GAL_TILE_W, GAL_TILE_H))
+        self.gal_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.gal_list.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        self.gal_list.setMinimumHeight(140)
+        self.gal_list.itemClicked.connect(self.on_gal_click)
+        gv.addWidget(self.gal_list, 1)
+        self.gal_hint = TLabel("")
+        self.gal_hint.setWordWrap(True)
+        gv.addWidget(self.gal_hint)
+        lay.addWidget(self.gal_card, 3)
+        self.gal_card.setVisible(False)
 
         # карточка маршрута: состояние, причина выбора, подробности по раскрытию
         self.route_card = make_card()
@@ -581,11 +620,16 @@ class Window(QMainWindow):
         url = self.url.text().strip()
         if valid_url(url) and url != self.info_done_url:
             self.go.setText("Проверить ссылку")
+        elif self.gallery and self.gsel is not None:
+            self.go.setText(self.gsel.button_text())
+            self.go.setEnabled(self.gsel.button_enabled())
         elif self.gallery and self.total:
             self.go.setText(f"Скачать {self.total} файлов")
         else:
             self.go.setText("Скачать")
         self.content_card.setVisible(valid_url(url))
+        if getattr(self, "gal_card", None) is not None:
+            self.refresh_gal()
 
     # ---------- полоса прогресса ----------
     def bar_plain(self):
@@ -708,6 +752,13 @@ class Window(QMainWindow):
             q = self.selected_quality()
             if q:
                 args += ["--quality", str(q)]
+        total = self.total
+        if self.gallery and self.gsel is not None and self.gsel.selectable:
+            if not self.gsel.button_enabled():
+                self.set_status("Выберите хотя бы один файл", ERR_COLOR)
+                return None
+            args += self.gsel.cli_args()  # --select и --expect-sig из последних сведений
+            total = self.gsel.n_selected
         playlist = not self.pl_row.isHidden() and self.pl_check.isChecked()
         if playlist:
             args.append("--playlist")
@@ -715,14 +766,14 @@ class Window(QMainWindow):
             args.append("--nodes")
         title = (self.info_data or {}).get("title") or url
         if self.gallery:
-            title = "Галерея" + (f" ({self.total} файлов)" if self.total else "") + ": " + url.split("//", 1)[-1][:60]
+            title = "Галерея" + (f" ({gs.files_word(total)})" if total else "") + ": " + url.split("//", 1)[-1][:60]
         if playlist:
             title += " (плейлист, " + ("аудио)" if audio else "видео)")
         elif audio:
             title += " (аудио)"
         return {"url": url, "args": args, "title": title, "state": "wait",
                 "sub": "gallery" if self.gallery else "audio" if audio else "video",
-                "gallery": self.gallery, "total": self.total}
+                "gallery": self.gallery, "total": total}
 
     def add_job(self, *_):
         if not self.go.isEnabled():
@@ -836,6 +887,8 @@ class Window(QMainWindow):
         self.info_data = None
         self.gallery = False
         self.total = 0
+        self.gsel = None
+        self.gal_list.clear()
         self.title_lbl.setText("")
         self.pl_row.setVisible(False)
         self.pl_check.setChecked(False)
@@ -888,6 +941,11 @@ class Window(QMainWindow):
         if d.get("tool") != "yt":
             self.gallery = True
             self.total = int(d.get("count") or 0)
+            try:
+                self.gsel = gs.GallerySel.from_info(d)
+            except ValueError:
+                self.gsel = None
+            self.fill_gal()
             self.title_lbl.setText(f"Галерея изображений: {self.total} файлов" if self.total
                                    else "Галерея изображений: считаю файлы…")
             self.type_row.setVisible(False)
@@ -969,6 +1027,86 @@ class Window(QMainWindow):
                 return val or None
         return None
 
+    # ---------- выбор файлов галереи (R3a) ----------
+    def fill_gal(self):
+        """Плитки по списку из --info (модель self.gsel); без выбора (режим «вся галерея») список пуст."""
+        self.gal_list.clear()
+        m = self.gsel
+        if m is not None and m.selectable:
+            for name in m.items:
+                it = QListWidgetItem(name)
+                it.setToolTip(name)
+                it.setSizeHint(QSize(GAL_TILE_W - 8, GAL_TILE_H - 8))
+                self.gal_list.addItem(it)
+        self.gal_style_items()
+        self.refresh_gal()
+
+    def gal_style_items(self):
+        """Выбранная плитка: галочка, обычный текст, лёгкая подложка. Исключённая: без галочки, приглушённый текст."""
+        m = self.gsel
+        if m is None or not m.selectable:
+            return
+        pal = self.gal_list.palette()
+        on = pal.color(QPalette.Text)
+        off = QColor(on)
+        off.setAlpha(110)  # приглушение исключённой плитки
+        tint = QColor(pal.color(QPalette.Highlight))
+        tint.setAlpha(40)
+        for i in range(min(self.gal_list.count(), len(m.items))):
+            it = self.gal_list.item(i)
+            chosen = m.is_selected(i)
+            it.setCheckState(Qt.CheckState.Checked if chosen else Qt.CheckState.Unchecked)
+            it.setForeground(on if chosen else off)
+            it.setBackground(tint if chosen else QColor(0, 0, 0, 0))
+
+    def refresh_gal(self):
+        m = self.gsel
+        url = self.url.text().strip()
+        show = m is not None and self.gallery and valid_url(url) and url == self.info_done_url
+        self.gal_card.setVisible(show)
+        if m is None:
+            return
+        self.gal_count.setText(m.counter_text())
+        self.gal_list.setVisible(m.selectable)
+        self.gal_all.setVisible(m.selectable)
+        self.gal_none.setVisible(m.selectable)
+        hint = m.hint()
+        self.gal_hint.setText(hint)
+        self.gal_hint.setStyleSheet(f"color:{HINT_COLOR};")
+        self.gal_hint.setVisible(bool(hint))
+
+    def gal_changed(self):
+        self.gal_style_items()
+        self.refresh_gal()
+        self.update_go()
+
+    def on_gal_click(self, item):
+        if self.gsel is not None:
+            self.gsel.toggle(self.gal_list.row(item))
+            self.gal_changed()
+
+    def gal_select_all(self, *_):
+        if self.gsel is not None:
+            self.gsel.select_all()
+            self.gal_changed()
+
+    def gal_select_none(self, *_):
+        if self.gsel is not None:
+            self.gsel.clear()
+            self.gal_changed()
+
+    def on_list_progress(self, done, of):
+        """Получение списка файлов галереи: «Получено сведений о файлах: 12 из 50» и полоса по процентам."""
+        self.title_lbl.setText(gs.progress_text(done, of))
+        if self.dl is None:  # полоса принадлежит идущей загрузке
+            pct = gs.progress_pct(done, of)
+            if pct is None:
+                self.bar_plain()
+                self.bar.setRange(0, 0)
+            else:
+                self.bar_plain()
+                self.bar.setValue(pct)
+
     # ---------- процессы ----------
     def make_proc(self, args, info=False):
         p = QProcess(self)
@@ -1024,8 +1162,16 @@ class Window(QMainWindow):
                 except ValueError:
                     pass
             return
+        pg = gs.parse_progress(line)
+        if pg is not None:  # прогресс получения списка галереи: только в строку сведений, не в лог
+            if kind == "info":
+                self.on_list_progress(*pg)
+            return
         if kind == "dl":
             self.lines.append(line)
+            rs = gs.parse_result(line)
+            if rs is not None:
+                self.run["result"] = rs  # итог по файлам от ядра
         m = ROUTE_RE.search(line)
         if m and kind == "dl":
             route = m.group(1)
@@ -1092,6 +1238,7 @@ class Window(QMainWindow):
             self.info = None
             self.info_done_url = self.info_for
             self.update_go()
+            self.bar_idle()
             QTimer.singleShot(0, self.after_info)
             if self.info_data is None:
                 self.info_url = ""
@@ -1111,8 +1258,20 @@ class Window(QMainWindow):
             state = "cancel"
         elif code == 0:
             self.finish_bar(True)
-            self.set_status("Готово: файлы в папке загрузок", OK_COLOR)
+            res = self.run.get("result")
+            self.set_status("Готово: файлы в папке загрузок" + (". " + gs.result_text(res) if res else ""), OK_COLOR)
             state = "ok"
+        elif code == 6:  # галерея изменилась: до загрузки ничего не скачано, после загрузки файлы остались
+            state = "fail"
+            self.finish_bar(False)
+            self.diag_btn.setChecked(True)
+            res = self.run.get("result")
+            if res:
+                self.set_status("Галерея изменилась во время загрузки: проверьте файлы. " + gs.result_text(res), HINT_COLOR)
+            else:
+                self.set_status("Галерея изменилась: обновите сведения и повторите", HINT_COLOR)
+            self.info_url = self.info_done_url = ""  # список устарел: сведения запрашиваются заново
+            self.info_timer.start(0)
         else:
             state = "fail"
             self.finish_bar(False)
@@ -1209,6 +1368,7 @@ class Window(QMainWindow):
         self.theme_btn.setText(tr("Светлая тема" if self.dark else "Тёмная тема"))
         if self.jobs:
             self.refresh_list()
+        self.gal_style_items()
 
     def toggle_lang(self):
         i18n.set_lang("ru" if i18n.LANG == "en" else "en")

@@ -118,6 +118,18 @@ EN = {
         "Logins and cookies are not sent through them, but do not enter passwords or personal data there.\n\n"
         "Retry the download through them once?"
     ),
+    # выбор файлов галереи (R3a)
+    "Выбрать все": "Select all",
+    "Снять выбор": "Clear selection",
+    "Выберите хотя бы один файл": "Select at least one file",
+    "Скачать 1 файл": "Download 1 file",
+    "Вся галерея": "Whole gallery",
+    "Индивидуальный выбор недоступен из-за ограничения списка: загрузка охватит всю галерею":
+        "Individual selection is unavailable because of the list limit: the whole gallery will be downloaded",
+    "Выбор отдельных файлов для этой галереи недоступен: загрузка охватит всю галерею":
+        "Selecting individual files is unavailable for this gallery: the whole gallery will be downloaded",
+    "Галерея изменилась: обновите сведения и повторите": "The gallery changed: refresh the details and retry",
+    "Галерея изменилась во время загрузки: проверьте файлы": "The gallery changed during the download: check the files",
     # причины сбоев
     "Сайт просит подтвердить, что вы не бот. Подождите несколько минут или смените сеть: вход в аккаунт RouteDL не поддерживает.":
         "The site asks you to confirm you are not a bot. Wait a few minutes or change networks: RouteDL does not support signing in.",
@@ -144,7 +156,11 @@ EN = {
 
 _PAT = [
     # статусы окна
-    (r"Скачать (\d+) файлов", r"Download \1 files"),
+    (r"Скачать (\d+) (?:файл|файла|файлов)", r"Download \1 files"),
+    (r"Выбрано (\d+) из (\d+)", r"Selected \1 of \2"),
+    (r"Вся галерея: (\d+) (?:файл|файла|файлов)", r"Whole gallery: \1 files"),
+    (r"Получено сведений о файлах: (\d+) из (\d+)", r"File details received: \1 of \2"),
+    (r"Получено сведений о файлах: (\d+)", r"File details received: \1"),
     (r"([▸▾]) Диагностика", r"\1 Diagnostics"),
     (r"Прямое соединение не прошло проверку: недоступен хост (.+)", r"Direct connection failed the check: host \1 is unreachable"),
     (r"Стратегия: (.+)", r"Strategy: \1"),
@@ -247,7 +263,7 @@ PAT = [(re.compile(p, re.S), r) for p, r in _PAT]
 FRAG = [("нет в bin: ", "missing in bin: "), ("не найден Deno (нужен для YouTube)", "Deno not found (needed for YouTube)"),
         (" кбит/с", " kbps")]
 _TITLE = [(re.compile(p), r) for p, r in [
-    (r"^Галерея \((\d+) файлов\): ", r"Gallery (\1 files): "),
+    (r"^Галерея \((\d+) (?:файл|файла|файлов)\): ", r"Gallery (\1 files): "),
     (r"^Галерея: ", "Gallery: "),
     (r" \(плейлист, аудио\)", " (playlist, audio)"),
     (r" \(плейлист, видео\)", " (playlist, video)"),
@@ -255,6 +271,20 @@ _TITLE = [(re.compile(p), r) for p, r in [
     (r" \(аудио\)$", " (audio)"),
 ]]
 _PREFIX = re.compile(r"^(\[RouteDL \+\d+)с\] (.*)$", re.S)
+_RES_SPLIT = re.compile(r"(.+?)\. (Сохранено .+)", re.S)  # «<статус>. Сохранено N из M; …»
+_RES = [(re.compile(p), r) for p, r in [
+    (r"Сохранено (\d+) из (\d+)", r"Saved \1 of \2"), (r"Сохранено (\d+)", r"Saved \1"),
+    (r"уже были: (\d+)", r"already present: \1"), (r"совпали имена: (\d+)", r"identical names: \1"),
+    (r"не удалось: (\d+)", r"failed: \1"), (r"не подтверждено: (\d+)", r"unconfirmed: \1"),
+]]
+
+
+def _tr_res(part):
+    for rx, rep in _RES:
+        m = rx.fullmatch(part)
+        if m:
+            return m.expand(rep)
+    return part
 
 
 def tr(text):
@@ -268,6 +298,11 @@ def tr(text):
     tail = " Подробности в логе."
     if core.endswith(tail) and len(core) > len(tail):
         return pre + tr(core[:-len(tail)]) + " See the log for details." + post
+    m = _RES_SPLIT.fullmatch(core)
+    if m:
+        return pre + tr(m.group(1)) + ". " + tr(m.group(2)) + post
+    if core.startswith("Сохранено "):
+        return pre + "; ".join(_tr_res(p) for p in core.split("; ")) + post
     if core in EN:
         return pre + EN[core] + post
     for rx, rep in PAT:
