@@ -24,6 +24,7 @@ from routedl_icon import draw_icon
 import routedl_theme as th
 import routedl_i18n as i18n
 import routedl_gsel as gs
+import routedl_gname as gn
 from routedl_i18n import L, tr, tr_line, tr_title
 from PySide6.QtCore import QLocale
 
@@ -1033,13 +1034,23 @@ class Window(QMainWindow):
         self.gal_list.clear()
         m = self.gsel
         if m is not None and m.selectable:
-            for name in m.items:
-                it = QListWidgetItem(name)
-                it.setToolTip(name)
+            for _ in m.items:
+                it = QListWidgetItem("")
                 it.setSizeHint(QSize(GAL_TILE_W - 8, GAL_TILE_H - 8))
                 self.gal_list.addItem(it)
-        self.gal_style_items()
+        self.gal_relabel()
         self.refresh_gal()
+
+    def gal_relabel(self):
+        """Подписи плиток: имя файла из адреса, в подсказке имя и полный адрес (сетевых запросов нет)."""
+        m = self.gsel
+        if m is not None and m.selectable:
+            names = gn.display_names(m.items, L("Изображение {}", "Image {}"))
+            for i in range(min(self.gal_list.count(), len(names))):
+                it = self.gal_list.item(i)
+                it.setText(names[i])
+                it.setToolTip(names[i] + "\n" + m.items[i])
+        self.gal_style_items()
 
     def gal_style_items(self):
         """Выбранная плитка: галочка, обычный текст, лёгкая подложка. Исключённая: без галочки, приглушённый текст."""
@@ -1368,7 +1379,7 @@ class Window(QMainWindow):
         self.theme_btn.setText(tr("Светлая тема" if self.dark else "Тёмная тема"))
         if self.jobs:
             self.refresh_list()
-        self.gal_style_items()
+        self.gal_relabel()
 
     def toggle_lang(self):
         i18n.set_lang("ru" if i18n.LANG == "en" else "en")
