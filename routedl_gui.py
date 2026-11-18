@@ -25,6 +25,7 @@ import routedl_theme as th
 import routedl_i18n as i18n
 import routedl_gsel as gs
 import routedl_gname as gn
+from routedl_gtile import GalList
 from routedl_i18n import L, tr, tr_line, tr_title
 from PySide6.QtCore import QLocale
 
@@ -400,15 +401,7 @@ class Window(QMainWindow):
         ghead.addWidget(self.gal_all)
         ghead.addWidget(self.gal_none)
         gv.addLayout(ghead)
-        self.gal_list = QListWidget()
-        self.gal_list.setViewMode(QListView.ViewMode.IconMode)
-        self.gal_list.setResizeMode(QListView.ResizeMode.Adjust)
-        self.gal_list.setMovement(QListView.Movement.Static)
-        self.gal_list.setWrapping(True)
-        self.gal_list.setUniformItemSizes(True)
-        self.gal_list.setGridSize(QSize(GAL_TILE_W, GAL_TILE_H))
-        self.gal_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
-        self.gal_list.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        self.gal_list = GalList()  # плитки рисует TileDelegate, сетка следует за шириной окна (routedl_gtile)
         self.gal_list.setMinimumHeight(140)
         self.gal_list.itemClicked.connect(self.on_gal_click)
         gv.addWidget(self.gal_list, 1)
@@ -1036,7 +1029,6 @@ class Window(QMainWindow):
         if m is not None and m.selectable:
             for _ in m.items:
                 it = QListWidgetItem("")
-                it.setSizeHint(QSize(GAL_TILE_W - 8, GAL_TILE_H - 8))
                 self.gal_list.addItem(it)
         self.gal_relabel()
         self.refresh_gal()
@@ -1053,7 +1045,8 @@ class Window(QMainWindow):
         self.gal_style_items()
 
     def gal_style_items(self):
-        """Выбранная плитка: галочка, обычный текст, лёгкая подложка. Исключённая: без галочки, приглушённый текст."""
+        """Состояние плитки из модели выбора: галочка, цвет текста и подложка пишутся в данные элемента (контракт R3a,
+        его проверяет test_gallery_gui); рамку, галочку и приглушение на экране рисует TileDelegate."""
         m = self.gsel
         if m is None or not m.selectable:
             return
