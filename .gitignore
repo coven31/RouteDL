@@ -38,3 +38,4 @@ suite_summary.txt
 runtime/
 
 tests/test_gallery.py
+cache/

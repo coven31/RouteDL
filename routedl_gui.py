@@ -25,6 +25,9 @@ import routedl_theme as th
 import routedl_i18n as i18n
 import routedl_gsel as gs
 import routedl_gname as gn
+import routedl_gthumb as gt
+import routedl_ggrid as _gg
+from routedl_gthumbmgr import ThumbManager
 from routedl_gtile import GalList
 from routedl_i18n import L, tr, tr_line, tr_title
 from PySide6.QtCore import QLocale
@@ -397,7 +400,12 @@ class Window(QMainWindow):
         self.gal_none = TButton("Снять выбор")
         self.gal_none.setObjectName("quiet")
         self.gal_none.clicked.connect(self.gal_select_none)
+        self.gal_size = QComboBox()  # B2.1: размер плиток; виден только при включённых миниатюрах
+        for k in _gg.TILE_SIZES:
+            self.gal_size.addItem("", k)
+        self.gal_size.setVisible(False)
         ghead.addWidget(self.gal_count, 1)
+        ghead.addWidget(self.gal_size)
         ghead.addWidget(self.gal_all)
         ghead.addWidget(self.gal_none)
         gv.addLayout(ghead)
@@ -405,6 +413,12 @@ class Window(QMainWindow):
         self.gal_list.setMinimumHeight(140)
         self.gal_list.itemClicked.connect(self.on_gal_click)
         gv.addWidget(self.gal_list, 1)
+        self.gal_size_relabel()
+        self.gal_size.setCurrentIndex(max(0, self.gal_size.findData(gt.tile_size(load_cfg()))))
+        self.gal_list.set_tile_size(self.gal_size.currentData())
+        self.gal_size.currentIndexChanged.connect(self.on_gal_size)
+        self.gal_list.thumbs_toggled.connect(self.gal_size.setVisible)
+        self.thumbs = ThumbManager(self.gal_list, PY, CLI, BASE, self.kill_tree)  # миниатюры плиток (B2)
         self.gal_hint = TLabel("")
         self.gal_hint.setWordWrap(True)
         gv.addWidget(self.gal_hint)
@@ -801,6 +815,7 @@ class Window(QMainWindow):
 
     def launch(self, job):
         self.cur = job
+        self.thumbs.pause()
         job["state"] = "run"
         self.resume.setVisible(False)
         self.last_sub = job["sub"]
@@ -882,6 +897,7 @@ class Window(QMainWindow):
         self.gallery = False
         self.total = 0
         self.gsel = None
+        self.thumbs.stop()
         self.gal_list.clear()
         self.title_lbl.setText("")
         self.pl_row.setVisible(False)
@@ -924,6 +940,8 @@ class Window(QMainWindow):
         self.reset_info()
         self.title_lbl.setText("Получаю информацию о ссылке…")
         args = ["-u", CLI, url, "--info"]
+        if gt.enabled(load_cfg()):
+            args.append("--with-thumbs")
         if self.nodes.isChecked():
             args.append("--nodes")
         self.info = self.make_proc(args, info=True)
@@ -940,6 +958,10 @@ class Window(QMainWindow):
             except ValueError:
                 self.gsel = None
             self.fill_gal()
+            tl = d.get("thumbs")
+            if (gt.enabled(load_cfg()) and isinstance(tl, list) and self.gsel is not None and self.gsel.selectable
+                    and len(tl) == len(self.gsel.items)):
+                self.thumbs.start(self.info_for, tl)
             self.title_lbl.setText(f"Галерея изображений: {self.total} файлов" if self.total
                                    else "Галерея изображений: считаю файлы…")
             self.type_row.setVisible(False)
@@ -1254,6 +1276,7 @@ class Window(QMainWindow):
             return
         text = "\n".join(self.lines)
         job, self.cur, self.dl = self.cur, None, None
+        self.thumbs.resume()
         self.cancel.setEnabled(False)
         if self.cancelled:
             self.finish_bar(False)
@@ -1357,6 +1380,17 @@ class Window(QMainWindow):
         self.append(msg)
         self.set_status(msg, OK_COLOR if code == 0 else ERR_COLOR, hold=True)
 
+    def gal_size_relabel(self):
+        names = {"s": L("Мелкие", "Small"), "m": L("Средние", "Medium"), "l": L("Крупные", "Large")}
+        self.gal_size.setToolTip(L("Размер плиток", "Tile size"))
+        for i in range(self.gal_size.count()):
+            self.gal_size.setItemText(i, names[self.gal_size.itemData(i)])
+
+    def on_gal_size(self, _i):
+        key = self.gal_size.currentData()
+        self.gal_list.set_tile_size(key)
+        save_cfg(tile_size=key)
+
     def retranslate(self):
         for cls in (TLabel, TButton, TCheck):
             for w in self.findChildren(cls):
@@ -1365,6 +1399,7 @@ class Window(QMainWindow):
         self.type.setItemText(0, tr("Видео"))
         self.type.setItemText(1, tr("Аудио"))
         self.open_btn.setText(tr("Открыть папку"))
+        self.gal_size_relabel()
         self.folder_act.setText(tr("Изменить папку загрузок…"))
         en = i18n.LANG == "en"
         self.lang_btn.setText("RU" if en else "EN")
@@ -1458,6 +1493,7 @@ class Window(QMainWindow):
         self.kill_tree(self.info)
         self.kill_tree(self.dl)
         self.kill_tree(self.st)
+        self.thumbs.stop()
         event.accept()
 
 

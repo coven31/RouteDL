@@ -8,6 +8,7 @@ import probe_nodes as pn
 import routedl_sel as sel
 import routedl_names as nm
 import routedl_sig as sg
+import routedl_thumbs as th
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 T0 = time.time()
@@ -1186,6 +1187,70 @@ def selftest():
     return 0
 
 
+def thumbs_info(ctx, res, step):
+    """Поле thumbs для --info (только с --with-thumbs). Вложенная галерея: сами файлы, лишних запросов нет.
+    Плоская: один вызов gallery-dl -j на маршруте, которым получены сведения. Маршрут «узлы» и любые сбои: поля нет."""
+    if step not in ("direct", "dpi") or res.get("granularity") != "file":
+        return
+    msgs, proxy, proc = [], None, None
+    if res.get("select") == "range":
+        if step == "dpi":
+            strategy = load_json(DPI_CACHE, {}).get(ctx["domain"])
+            proc = start_dpi(strategy, DPI_PORT + 600) if strategy and os.path.exists(CIADPI) else None
+            if not proc:
+                return
+            proxy = f"socks5h://127.0.0.1:{DPI_PORT + 600}"
+        try:
+            cmd = [sys.executable, "-m", "gallery_dl", "--http-timeout", "25" if proxy else "8", "-R", "1", "-j"]
+            if proxy:
+                cmd += ["--proxy", proxy]
+            try:
+                r = subprocess.run(cmd + [ctx["url"]], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                   timeout=120, creationflags=pn.NO_WINDOW,
+                                   env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))
+                msgs = th.parse_j(r.stdout) if r.returncode == 0 else []
+            except (OSError, subprocess.TimeoutExpired):
+                msgs = []
+        finally:
+            if proc:
+                proc.kill()
+                proc.wait()
+    th.attach_thumbs(res, msgs)
+
+
+def thumbs_mode(url):
+    """Долгоживущий процесс миниатюр: запросы {"get": [...]} и {"drop": [...]} по строкам stdin, ответы [RouteDL-THUMB] в stdout.
+    Лестница маршрутов не запускается: маршрут берётся из кэшей ядра, ciadpi поднимается на порту DPI_PORT + 600."""
+    domain = (urlsplit(url).hostname or "").lower().removeprefix("www.")
+    kind, strategy = th.choose_route(load_json(CACHE, {}), load_json(DPI_CACHE, {}), domain, time.time(), CACHE_TTL)
+    proc, proxy, timeout = None, None, th.TIMEOUT_DIRECT
+    if kind == "dpi":
+        port = DPI_PORT + 600
+        proc = start_dpi(strategy, port) if os.path.exists(CIADPI) else None
+        if proc:
+            proxy, timeout = f"socks5h://127.0.0.1:{port}", th.TIMEOUT_DPI
+        else:
+            kind, strategy = "off", "dpi"
+    if kind == "off":
+        print(th.format_line({"off": strategy}), flush=True)
+        return 0
+    folder = os.path.join(tempfile.gettempdir(), "routedl_thumbs")
+    th.purge_old(folder)
+    svc = th.ThumbService(lambda u, cancel: th.fetch_thumb(u, url, folder, proxy=proxy, timeout=timeout, cancel=cancel),
+                          lambda obj: print(th.format_line(obj), flush=True))
+    print(th.format_line({"ready": True, "route": kind}), flush=True)
+    try:
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+        for line in sys.stdin:
+            svc.handle(line)
+    finally:
+        svc.close()
+        if proc:
+            proc.kill()
+            proc.wait()
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("url", nargs="?")
@@ -1205,6 +1270,8 @@ def main():
     ap.add_argument("--redact", action="store_true", help="с --report: скрыть названия сайтов")
     ap.add_argument("--select", help="галерея: номера файлов из списка --info, например 1-3,5")
     ap.add_argument("--expect-sig", help="галерея: подпись списка из --info (поле sig), нужна для --select; режим выбора берётся из префикса c: или r:")
+    ap.add_argument("--with-thumbs", action="store_true", help="с --info: добавить адреса миниатюр галереи (поле thumbs)")
+    ap.add_argument("--thumbs", action="store_true", help="режим миниатюр галереи (для окна): запросы в stdin, ответы [RouteDL-THUMB]")
     a = ap.parse_args()
     if a.report:
         print_report(a.redact)
@@ -1215,6 +1282,12 @@ def main():
         ap.error("нужна ссылка")
     if not a.url.lower().startswith(("http://", "https://")):
         ap.error("ссылка должна начинаться с http:// или https://")
+    if a.with_thumbs and not a.info:
+        ap.error("--with-thumbs используется только вместе с --info")
+    if a.thumbs:
+        if a.info or a.select is not None or a.expect_sig is not None or a.audio:
+            ap.error("--thumbs не сочетается с другими режимами")
+        return thumbs_mode(a.url)
     if a.select is not None and not sel.valid_select(a.select):
         ap.error("--select: формат 1-3,5 (номера с единицы)")
     if a.select is not None and a.expect_sig is None:
@@ -1301,6 +1374,8 @@ def main():
         if tool == "gallery" and isinstance(res, dict):
             res["name_key"] = plan["key"] if plan else None
             res["warnings"] = list(plan["warnings"]) if plan else []
+        if tool == "gallery" and isinstance(res, dict) and a.with_thumbs and CFG.get("thumbs") is not False:
+            thumbs_info(ctx, res, step)
         print("[RouteDL-INFO] " + json.dumps(res or {}, ensure_ascii=False), flush=True)
     if step is None and rc != 0:
         log("сайт не открывается ни одним из маршрутов")
