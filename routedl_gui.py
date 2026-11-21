@@ -27,6 +27,7 @@ import routedl_gsel as gs
 import routedl_gname as gn
 import routedl_gthumb as gt
 import routedl_ggrid as _gg
+import routedl_gurl as gurl
 from routedl_gthumbmgr import ThumbManager
 from routedl_gtile import GalList
 from routedl_i18n import L, tr, tr_line, tr_title
@@ -259,6 +260,7 @@ class Window(QMainWindow):
         self.last_clip = ""
         self.saved_q = None       # что записано в queue.json
         self.hold_until = 0.0     # до этого момента важное сообщение статуса не затирается прогрессом
+        self.url_err = False      # B2.2: в статусе висит ошибка «ссылка не http(s)»
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -616,6 +618,7 @@ class Window(QMainWindow):
             self.hold_until = time.monotonic() + 4
         elif time.monotonic() < self.hold_until:
             return
+        self.url_err = False
         self.status.setText(text)
         self.status.setStyleSheet(f"color:{color};" if color else "")
 
@@ -745,6 +748,7 @@ class Window(QMainWindow):
         url = self.url.text().strip()
         if not valid_url(url):
             self.set_status("Вставьте ссылку, начинающуюся с http:// или https://", ERR_COLOR)
+            self.url_err = True
             return None
         if not os.path.exists(CLI):
             self.set_status(f"Не найден {CLI}", ERR_COLOR)
@@ -786,7 +790,7 @@ class Window(QMainWindow):
     def add_job(self, *_):
         if not self.go.isEnabled():
             return
-        url = self.url.text().strip()
+        url = self.fix_url()
         if valid_url(url) and url != self.info_done_url:
             self.want_add = True  # клик не теряется: задание добавится, когда придут сведения
             self.set_status("Получаю сведения о ссылке…", HINT_COLOR, hold=True)
@@ -886,8 +890,21 @@ class Window(QMainWindow):
             self.url.setText(text)
         self.last_clip = text
 
+    def fix_url(self):
+        """B2.2: «голый» домен в поле получает https:// (видно в поле ввода); возвращает актуальный адрес."""
+        cur = self.url.text().strip()
+        fixed = gurl.normalize_url(cur)
+        if fixed != cur and valid_url(fixed):
+            self.url.setText(fixed)
+            return fixed
+        return cur
+
     def on_url_changed(self, _text):
         self.want_add = False
+        if self.url_err and valid_url(gurl.normalize_url(_text)):
+            self.url_err = False
+            self.hold_until = 0.0
+            self.set_status("Готов к работе")
         self.info_timer.start(800)
         self.update_go()
 
@@ -924,7 +941,7 @@ class Window(QMainWindow):
         model.item(1).setEnabled(audio)
 
     def fetch_info(self):
-        url = self.url.text().strip()
+        url = self.fix_url()
         if not valid_url(url):
             stale, self.info = self.info, None
             self.kill_tree(stale)
