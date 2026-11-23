@@ -73,6 +73,7 @@ EN = {
     "отменено": "cancelled",
     "Напрямую": "Direct",
     "Обход DPI": "DPI bypass",
+    "Ошибка подключения": "Connection error",
     # статусы
     "Готов к работе": "Ready",
     "Вставьте ссылку, начинающуюся с http:// или https://": "Paste a link starting with http:// or https://",

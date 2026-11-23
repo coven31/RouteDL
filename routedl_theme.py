@@ -38,7 +38,10 @@ def palette(t):
 QSS = Template("""
 QMainWindow { background: $bg; }
 QToolTip { background: $surface; color: $text; border: 1px solid $border; padding: 4px; }
-QLabel#h1 { font-size: 16pt; font-weight: 700; }
+QLabel#h1 { font-size: 18pt; font-weight: 600; }
+QPushButton#iconbtn { background: $surface; border: 1px solid $border; border-radius: ${r}px; padding: 0; color: $text; font-weight: 600; }
+QPushButton#iconbtn:hover { border-color: $accent; }
+QPushButton#iconbtn:pressed { background: $inset; }
 QLabel#title { font-size: 11.5pt; font-weight: 600; }
 QLabel#secondary { color: $text2; }
 QFrame#card { background: $surface; border: 1px solid $border; border-radius: ${r}px; }

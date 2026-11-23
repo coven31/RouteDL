@@ -28,6 +28,7 @@ import routedl_gname as gn
 import routedl_gthumb as gt
 import routedl_ggrid as _gg
 import routedl_gurl as gurl
+import routedl_ghead as gh
 from routedl_gthumbmgr import ThumbManager
 from routedl_gtile import GalList
 from routedl_i18n import L, tr, tr_line, tr_title
@@ -112,17 +113,10 @@ CODEC_NAMES = {"mp4a": "AAC", "aac": "AAC", "opus": "Opus", "mp3": "MP3", "vorbi
                "flac": "FLAC", "alac": "ALAC", "ac-3": "AC3", "ec-3": "E-AC3"}
 INFO_PREFIX = "[RouteDL-INFO] "
 INFO_PORT_OFFSET = "300"  # запрос сведений живёт на портах +300 от рабочих
-ROUTE_RE = re.compile(r"\[RouteDL[^\]]*\]\s*маршрут:\s*(.+?)\s*$")
 PERCENT_RE = re.compile(r"^\[download\]\s+(\d+(?:\.\d+)?)%")
 ITEM_RE = re.compile(r"^\[download\]\s+Downloading item (\d+) of (\d+)")
 FILE_RE = re.compile(r"^[A-Za-z]:\\")
-BADGES = [
-    ("напрямую", "Напрямую", "#15803D"),
-    ("локальный DPI", "Обход DPI", "#1D4ED8"),
-    ("через узлы", "Резервные узлы", "#B45309"),
-]
 MARK = {"wait": "⏳", "run": "▶", "ok": "✔", "fail": "✖", "cancel": "■"}
-GREY = "#475569"
 HINT_COLOR = th.DARK["warn"]
 OK_COLOR = th.DARK["ok"]
 ERR_COLOR = th.DARK["err"]
@@ -238,7 +232,7 @@ class Window(QMainWindow):
         super().__init__()
         self.setWindowTitle("RouteDL")
         self.setWindowIcon(QIcon(QPixmap.fromImage(draw_icon(256))))
-        self.resize(920, 620)
+        self.resize(*gh.START_SIZE)
         self.dl = None            # процесс текущей загрузки
         self.cur = None           # задание, которое сейчас качается
         self.run = {}             # состояние текущей загрузки: gallery, total, done, item
@@ -269,28 +263,15 @@ class Window(QMainWindow):
         lay.setContentsMargins(16, 14, 16, 14)
         lay.setSpacing(12)
 
-        # шапка: знак и имя слева, состояние маршрута и переключатели справа
-        head = QHBoxLayout()
-        head.setSpacing(10)
-        logo = QLabel()
-        logo.setPixmap(QPixmap.fromImage(draw_icon(96)).scaled(30, 30, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        name = QLabel("RouteDL")
-        name.setObjectName("h1")
-        self.badge = TLabel()
-        self.set_badge("маршрут не выбран", GREY)
-        self.theme_btn = QPushButton()
-        self.theme_btn.setObjectName("quiet")
-        self.theme_btn.clicked.connect(self.toggle_theme)
-        self.lang_btn = QPushButton()
-        self.lang_btn.setObjectName("quiet")
-        self.lang_btn.clicked.connect(self.toggle_lang)
-        head.addWidget(logo)
-        head.addWidget(name)
-        head.addStretch(1)
-        head.addWidget(self.badge)
-        head.addWidget(self.theme_btn)
-        head.addWidget(self.lang_btn)
-        lay.addLayout(head)
+        # шапка (C1, routedl_ghead): знак и имя, бейдж маршрута с popover, тема и язык
+        self.route = gh.RouteInfo()
+        self.head = gh.HeaderBar(QPixmap.fromImage(draw_icon(96)))
+        self.badge = self.head.badge
+        self.theme_btn = self.head.theme_btn
+        self.lang_btn = self.head.lang_btn
+        self.head.theme_clicked.connect(self.toggle_theme)
+        self.head.lang_clicked.connect(self.toggle_lang)
+        lay.addWidget(self.head)
 
         # ссылка и главная кнопка (D1: «Проверить ссылку» / «Скачать» / «Скачать N файлов»)
         urow = QHBoxLayout()
@@ -300,7 +281,8 @@ class Window(QMainWindow):
         self.url.textChanged.connect(self.on_url_changed)
         self.go = TButton("Скачать")
         self.go.setObjectName("primary")
-        self.go.setMinimumHeight(38)
+        self.go.setMinimumHeight(gh.FIELD_H)
+        self.url.setMinimumHeight(gh.FIELD_H)
         self.go.setToolTip("Скачать. Несколько ссылок встанут в очередь и пойдут по одной")
         self.go.clicked.connect(self.add_job)
         urow.addWidget(self.url, 1)
@@ -427,35 +409,6 @@ class Window(QMainWindow):
         lay.addWidget(self.gal_card, 3)
         self.gal_card.setVisible(False)
 
-        # карточка маршрута: состояние, причина выбора, подробности по раскрытию
-        self.route_card = make_card()
-        rv = QVBoxLayout(self.route_card)
-        rv.setContentsMargins(14, 10, 14, 10)
-        rv.setSpacing(4)
-        rtop = QHBoxLayout()
-        self.route_state = TLabel("Маршрут не выбран")
-        self.route_state.setObjectName("title")
-        self.route_more = TButton("Подробности")
-        self.route_more.setObjectName("quiet")
-        self.route_more.setCheckable(True)
-        rtop.addWidget(self.route_state, 1)
-        rtop.addWidget(self.route_more)
-        self.route_reason = TLabel("")
-        self.route_reason.setObjectName("secondary")
-        self.route_reason.setWordWrap(True)
-        self.route_reason.setVisible(False)
-        self.route_detail = TLabel("")
-        self.route_detail.setObjectName("secondary")
-        self.route_detail.setWordWrap(True)
-        self.route_detail.setVisible(False)
-        self.route_more.toggled.connect(self.route_detail.setVisible)
-        self.route_more.setVisible(False)
-        rv.addLayout(rtop)
-        rv.addWidget(self.route_reason)
-        rv.addWidget(self.route_detail)
-        lay.addWidget(self.route_card)
-        self.route_card.setVisible(False)
-
         # очередь
         self.q_box = make_card()
         qv = QVBoxLayout(self.q_box)
@@ -580,39 +533,7 @@ class Window(QMainWindow):
         self.main_lay.setStretch(self.diag_idx, 1 if on else 0)
         self.main_lay.setStretch(self.spacer_idx, 0 if on else 1)
 
-    def route_event(self, line):
-        """Карточка маршрута: состояние и причина по строкам лога ядра (протокол ядра не меняется)."""
-        m = ROUTE_RE.search(line)
-        if m:
-            route = m.group(1)
-            state = ("Прямое соединение" if route.startswith("напрямую")
-                     else "Локальный обход" if route.startswith("локальный DPI") else "Резервные узлы")
-            self.route_state.setText(state)
-            self.route_card.setVisible(True)
-            return
-        mh = re.search(r"хост (.+) недоступен напрямую", line)
-        ms = re.search(r"стратегия(?: из кэша)?: (.+?)(?: \(подошло|$)", line)
-        if mh:
-            self.route_reason.setText(f"Прямое соединение не прошло проверку: недоступен хост {mh.group(1)}")
-        elif "напрямую: нет соединения с сайтом" in line:
-            self.route_reason.setText("Сайт не открылся напрямую")
-        elif "ни одна стратегия не сработала" in line:
-            self.route_reason.setText("Ни одна стратегия обхода не открыла сайт")
-        elif "сайт не открывается ни одним из маршрутов" in line:
-            self.route_state.setText("Не удалось подключиться")
-            self.route_reason.setText("Сайт не открывается ни одним из маршрутов")
-        elif ms:
-            self.route_detail.setText(f"Стратегия: {ms.group(1)}")
-        if self.route_reason.text():
-            self.route_reason.setVisible(True)
-        self.route_more.setVisible(bool(self.route_detail.text()))
-
     # ---------- оформление ----------
-    def set_badge(self, text, color):
-        self.badge.setText(f" {text} ")
-        self.badge.setStyleSheet(
-            f"background:{color}; color:white; border-radius:8px; padding:3px 8px; font-weight:bold;")
-
     def set_status(self, text, color=None, hold=False):
         if hold:
             self.hold_until = time.monotonic() + 4
@@ -827,14 +748,8 @@ class Window(QMainWindow):
         self.cancelled = False
         self.run = {"gallery": job["gallery"], "total": job["total"], "done": 0, "item": None, "pct": None}
         self.log.clear()
-        self.set_badge("подбор маршрута", GREY)
-        self.route_state.setText("Проверяется")
-        self.route_reason.setText("")
-        self.route_reason.setVisible(False)
-        self.route_detail.setText("")
-        self.route_more.setVisible(False)
-        self.route_more.setChecked(False)
-        self.route_card.setVisible(True)
+        self.route.start()
+        self.head.set_route(self.route)
         self.set_status("Загрузка…")
         if job["gallery"] and job["total"]:
             self.bar_scale(job["total"])
@@ -1215,15 +1130,8 @@ class Window(QMainWindow):
             rs = gs.parse_result(line)
             if rs is not None:
                 self.run["result"] = rs  # итог по файлам от ядра
-        m = ROUTE_RE.search(line)
-        if m and kind == "dl":
-            route = m.group(1)
-            for key, label, color in BADGES:
-                if route.startswith(key):
-                    self.set_badge(label, color)
-                    break
-        if kind == "dl":
-            self.route_event(line)
+        if kind == "dl" and self.route.feed(line):
+            self.head.set_route(self.route)
         r = self.run
         if kind == "dl" and r.get("gallery") and (FILE_RE.match(line) or line.startswith("# ")):
             r["done"] += 1  # скачанный файл или уже существующий («# путь»)
@@ -1297,7 +1205,8 @@ class Window(QMainWindow):
         self.cancel.setEnabled(False)
         if self.cancelled:
             self.finish_bar(False)
-            self.set_badge("отменено", GREY)
+            self.route.cancel()
+            self.head.set_route(self.route)
             self.set_status("Отменено")
             state = "cancel"
         elif code == 0:
@@ -1418,10 +1327,8 @@ class Window(QMainWindow):
         self.open_btn.setText(tr("Открыть папку"))
         self.gal_size_relabel()
         self.folder_act.setText(tr("Изменить папку загрузок…"))
-        en = i18n.LANG == "en"
-        self.lang_btn.setText("RU" if en else "EN")
-        self.lang_btn.setToolTip(L("Переключить на English", "Switch to Russian"))
-        self.theme_btn.setText(tr("Светлая тема" if self.dark else "Тёмная тема"))
+        self.head.set_theme(self.dark)
+        self.head.retranslate()
         if self.jobs:
             self.refresh_list()
         self.gal_relabel()

@@ -89,7 +89,9 @@ class I18n(unittest.TestCase):
 
     def test_gui_tables(self):
         tree = parse("routedl_gui.py")
-        texts = [m for _, m in literal(tree, "EXPLAIN")] + [b[1] for b in literal(tree, "BADGES")]
+        route = parse("routedl_groute.py")  # C1: подписи бейджа и названия маршрута переехали из окна в модель шапки
+        texts = ([m for _, m in literal(tree, "EXPLAIN")] + [b[0] for b in literal(route, "_BADGE").values()]
+                 + list(literal(route, "_TITLE").values()))
         bad = [s for s in texts if CYR.search(i18n.tr(s))]
         self.assertEqual(bad, [])
 
