@@ -29,6 +29,7 @@ import routedl_gthumb as gt
 import routedl_ggrid as _gg
 import routedl_gurl as gurl
 import routedl_ghead as gh
+import routedl_gact as ga
 from routedl_gthumbmgr import ThumbManager
 from routedl_gtile import GalList
 from routedl_i18n import L, tr, tr_line, tr_title
@@ -255,6 +256,9 @@ class Window(QMainWindow):
         self.saved_q = None       # что записано в queue.json
         self.hold_until = 0.0     # до этого момента важное сообщение статуса не затирается прогрессом
         self.url_err = False      # B2.2: в статусе висит ошибка «ссылка не http(s)»
+        self.status_idle = True   # C2: в статусе «Готов к работе»: статус и полоса места не занимают
+        self.result_shown = False  # C2: итог последней загрузки на экране, полоса остаётся видимой
+        self.bar_in_list = False   # C2: полоса стоит под шапкой галереи (идёт получение списка файлов)
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -306,7 +310,13 @@ class Window(QMainWindow):
         self.title_lbl = TLabel("")
         self.title_lbl.setObjectName("title")
         self.title_lbl.setWordWrap(True)
-        cv.addWidget(self.title_lbl)
+        self.gal_head = QHBoxLayout()  # C2: одна строка шапки; сюда же встают счётчик и кнопки выбора галереи
+        self.gal_head.setSpacing(8)
+        self.gal_head.addWidget(self.title_lbl, 1)
+        cv.addLayout(self.gal_head)
+        self.list_slot = QVBoxLayout()  # C2: сюда встаёт полоса, пока идёт получение списка файлов
+        self.list_slot.setContentsMargins(0, 0, 0, 0)
+        cv.addLayout(self.list_slot)
 
         self.pl_row = QWidget()
         pl = QHBoxLayout(self.pl_row)
@@ -370,14 +380,13 @@ class Window(QMainWindow):
         lay.addWidget(self.content_card)
         self.content_card.setVisible(False)
 
-        # карточка выбора файлов галереи (R3a): плитки, счётчик, «выбрать все» / «снять выбор»
-        self.gal_card = make_card()
+        # выбор файлов галереи (R3a, C2): панель внутри карточки содержимого, шапка в общей строке gal_head
+        self.gal_card = QWidget()
         gv = QVBoxLayout(self.gal_card)
-        gv.setContentsMargins(14, 12, 14, 12)
+        gv.setContentsMargins(0, 0, 0, 0)
         gv.setSpacing(8)
-        ghead = QHBoxLayout()
         self.gal_count = TLabel("")
-        self.gal_count.setObjectName("title")
+        self.gal_count.setObjectName("secondary")
         self.gal_all = TButton("Выбрать все")
         self.gal_all.setObjectName("quiet")
         self.gal_all.clicked.connect(self.gal_select_all)
@@ -388,11 +397,12 @@ class Window(QMainWindow):
         for k in _gg.TILE_SIZES:
             self.gal_size.addItem("", k)
         self.gal_size.setVisible(False)
-        ghead.addWidget(self.gal_count, 1)
-        ghead.addWidget(self.gal_size)
-        ghead.addWidget(self.gal_all)
-        ghead.addWidget(self.gal_none)
-        gv.addLayout(ghead)
+        for w_ in (self.gal_count, self.gal_all, self.gal_none):
+            w_.setVisible(False)  # видны только при выборе файлов (refresh_gal)
+        self.gal_head.addWidget(self.gal_count)
+        self.gal_head.addWidget(self.gal_size)
+        self.gal_head.addWidget(self.gal_all)
+        self.gal_head.addWidget(self.gal_none)
         self.gal_list = GalList()  # плитки рисует TileDelegate, сетка следует за шириной окна (routedl_gtile)
         self.gal_list.setMinimumHeight(140)
         self.gal_list.itemClicked.connect(self.on_gal_click)
@@ -406,14 +416,18 @@ class Window(QMainWindow):
         self.gal_hint = TLabel("")
         self.gal_hint.setWordWrap(True)
         gv.addWidget(self.gal_hint)
-        lay.addWidget(self.gal_card, 3)
+        cv.addWidget(self.gal_card, 1)
         self.gal_card.setVisible(False)
 
-        # очередь
-        self.q_box = make_card()
+        # область активности (C2): очередь и ход загрузки в одной карточке; в простое карточка скрыта целиком
+        self.activity_card = make_card()
+        av = QVBoxLayout(self.activity_card)
+        av.setContentsMargins(14, 10, 14, 10)
+        av.setSpacing(8)
+        self.q_box = QWidget()
         qv = QVBoxLayout(self.q_box)
-        qv.setContentsMargins(14, 12, 14, 12)
-        qv.setSpacing(8)
+        qv.setContentsMargins(0, 0, 0, 0)
+        qv.setSpacing(6)
         qhead = QHBoxLayout()
         qtitle = TLabel("Очередь")
         qtitle.setObjectName("title")
@@ -428,29 +442,31 @@ class Window(QMainWindow):
         qhead.addWidget(self.rm_btn)
         qhead.addWidget(self.clear_btn)
         qv.addLayout(qhead)
-        self.qlist = QListWidget()
-        self.qlist.setMinimumHeight(90)
+        self.qlist = QListWidget()  # высоту задаёт refresh_list по числу заданий (до трёх строк)
         qv.addWidget(self.qlist)
-        lay.addWidget(self.q_box)
+        av.addWidget(self.q_box)
         self.q_box.setVisible(False)
 
-        # ход загрузки: статус, полоса, отмена и папка
-        self.prog_card = make_card()
+        # ход загрузки: статус, полоса и отмена одной компактной полосой
+        self.prog_card = QWidget()
         pv = QVBoxLayout(self.prog_card)
-        pv.setContentsMargins(14, 12, 14, 12)
-        pv.setSpacing(8)
+        pv.setContentsMargins(0, 0, 0, 0)
+        pv.setSpacing(6)
         self.status = TLabel("Готов к работе")
         self.status.setWordWrap(True)
         pv.addWidget(self.status)
         self.bar = QProgressBar()
         self.bar.setRange(0, 100)
         self.bar.setValue(0)
-        pv.addWidget(self.bar)
-        arow = QHBoxLayout()
+        self.bar.setVisible(False)
         self.cancel = TButton("Отмена")
         self.cancel.setToolTip("Отменить текущую загрузку (очередь продолжится)")
         self.cancel.clicked.connect(self.stop)
         self.cancel.setEnabled(False)
+        self.bar_row = QHBoxLayout()
+        self.bar_row.addWidget(self.bar, 1)
+        self.bar_row.addWidget(self.cancel)
+        pv.addLayout(self.bar_row)
         self.open_btn = QToolButton()
         self.open_btn.setText("Открыть папку")
         self.open_btn.setPopupMode(QToolButton.MenuButtonPopup)
@@ -458,11 +474,10 @@ class Window(QMainWindow):
         menu = QMenu(self.open_btn)
         self.folder_act = menu.addAction("Изменить папку загрузок…", self.choose_folder)
         self.open_btn.setMenu(menu)
-        arow.addWidget(self.cancel)
-        arow.addWidget(self.open_btn)
-        arow.addStretch(1)
-        pv.addLayout(arow)
-        lay.addWidget(self.prog_card)
+        av.addWidget(self.prog_card)
+        self.prog_card.setVisible(False)
+        lay.addWidget(self.activity_card)
+        self.activity_card.setVisible(False)
 
         # диагностика: свёрнута по умолчанию, раскрывается сама при сбое
         self.diag_btn = TButton("▸ Диагностика")
@@ -472,6 +487,7 @@ class Window(QMainWindow):
         drow0 = QHBoxLayout()
         drow0.addWidget(self.diag_btn)
         drow0.addStretch(1)
+        drow0.addWidget(self.open_btn)  # C2: «Открыть папку» всегда под рукой, в простое полоса скрыта
         lay.addLayout(drow0)
         self.diag_box = QWidget()
         dv = QVBoxLayout(self.diag_box)
@@ -523,6 +539,7 @@ class Window(QMainWindow):
         self.on_clipboard()
         self.check_env()
         self.load_queue()
+        self.update_activity()
         self.dark = load_cfg().get("theme") != "light"
         self.retranslate()
 
@@ -530,8 +547,40 @@ class Window(QMainWindow):
     def toggle_diag(self, on):
         self.diag_btn.setText(f"{'▾' if on else '▸'} Диагностика")
         self.diag_box.setVisible(on)
-        self.main_lay.setStretch(self.diag_idx, 1 if on else 0)
-        self.main_lay.setStretch(self.spacer_idx, 0 if on else 1)
+        self.update_stretch()
+
+    def update_stretch(self):
+        """C2: вес растяжки у карточки с галереей, пустая растяжка внизу не отнимает у неё высоту."""
+        if getattr(self, "spacer_idx", None) is None:
+            return  # окно ещё строится
+        # высоту забирает только карточка с плитками; режим «вся галерея» и неизвестное число файлов остаются компактными
+        gal = (getattr(self, "gal_card", None) is not None and not self.gal_card.isHidden()
+               and not self.gal_list.isHidden())
+        c, d, s = ga.stretch_plan(gal, not self.diag_box.isHidden())
+        self.main_lay.setStretch(self.main_lay.indexOf(self.content_card), c)
+        self.main_lay.setStretch(self.diag_idx, d)
+        self.main_lay.setStretch(self.spacer_idx, s)
+
+    def update_activity(self):
+        """C2: область активности занимает место, только если есть задания, загрузка или сообщение статуса."""
+        if getattr(self, "prog_card", None) is None:
+            return
+        st = ga.activity_state(len(self.jobs), self.dl is not None, self.status_idle)
+        self.q_box.setVisible(st["queue"])
+        self.prog_card.setVisible(st["strip"])
+        self.activity_card.setVisible(st["visible"])
+        self.bar.setVisible(self.bar_in_list or self.dl is not None or self.result_shown)
+
+    def place_bar(self, in_list):
+        """C2: одна полоса: под шапкой галереи, пока идёт получение списка, иначе в полосе загрузки."""
+        if in_list and not self.bar_in_list:
+            self.bar_row.removeWidget(self.bar)
+            self.list_slot.addWidget(self.bar)
+            self.bar_in_list = True
+        elif not in_list and self.bar_in_list:
+            self.list_slot.removeWidget(self.bar)
+            self.bar_row.insertWidget(0, self.bar, 1)
+            self.bar_in_list = False
 
     # ---------- оформление ----------
     def set_status(self, text, color=None, hold=False):
@@ -540,7 +589,9 @@ class Window(QMainWindow):
         elif time.monotonic() < self.hold_until:
             return
         self.url_err = False
+        self.status_idle = text == "Готов к работе"
         self.status.setText(text)
+        self.update_activity()
         self.status.setStyleSheet(f"color:{color};" if color else "")
 
     def append(self, line):
@@ -591,6 +642,8 @@ class Window(QMainWindow):
         else:
             self.bar_plain()
         self.bar.setValue(0)
+        self.place_bar(False)
+        self.update_activity()
 
     def finish_bar(self, full):
         r = self.run
@@ -625,7 +678,9 @@ class Window(QMainWindow):
             self.qlist.addItem(t)
         if 0 <= row < len(self.jobs):
             self.qlist.setCurrentRow(row)
-        self.q_box.setVisible(bool(self.jobs))
+        rh = self.qlist.sizeHintForRow(0) if self.jobs else 0
+        self.qlist.setFixedHeight(ga.queue_height(len(self.jobs), rh if rh > 0 else 24, 2 * self.qlist.frameWidth() + 12))
+        self.update_activity()
         self.save_queue()
 
     def save_queue(self):
@@ -847,6 +902,7 @@ class Window(QMainWindow):
         self.audio_panel.setVisible(self.type.currentIndex() == 1)
         self.audio_src.setText("")
         self.update_audio_hint()
+        self.result_shown = False
         self.bar_idle()
         self.update_go()
 
@@ -894,7 +950,7 @@ class Window(QMainWindow):
             if (gt.enabled(load_cfg()) and isinstance(tl, list) and self.gsel is not None and self.gsel.selectable
                     and len(tl) == len(self.gsel.items)):
                 self.thumbs.start(self.info_for, tl)
-            self.title_lbl.setText(f"Галерея изображений: {self.total} файлов" if self.total
+            self.title_lbl.setText(ga.gallery_title(self.total) if self.total
                                    else "Галерея изображений: считаю файлы…")
             self.type_row.setVisible(False)
             self.video_panel.setVisible(False)
@@ -1022,16 +1078,19 @@ class Window(QMainWindow):
         url = self.url.text().strip()
         show = m is not None and self.gallery and valid_url(url) and url == self.info_done_url
         self.gal_card.setVisible(show)
+        sel = bool(show and m is not None and m.selectable)  # C2: шапка выбора только при выборе файлов
+        for w_ in (self.gal_count, self.gal_all, self.gal_none):
+            w_.setVisible(sel)
         if m is None:
+            self.update_stretch()
             return
         self.gal_count.setText(m.counter_text())
         self.gal_list.setVisible(m.selectable)
-        self.gal_all.setVisible(m.selectable)
-        self.gal_none.setVisible(m.selectable)
         hint = m.hint()
         self.gal_hint.setText(hint)
         self.gal_hint.setStyleSheet(f"color:{HINT_COLOR};")
         self.gal_hint.setVisible(bool(hint))
+        self.update_stretch()
 
     def gal_changed(self):
         self.gal_style_items()
@@ -1057,6 +1116,8 @@ class Window(QMainWindow):
         """Получение списка файлов галереи: «Получено сведений о файлах: 12 из 50» и полоса по процентам."""
         self.title_lbl.setText(gs.progress_text(done, of))
         if self.dl is None:  # полоса принадлежит идущей загрузке
+            self.place_bar(True)
+            self.update_activity()
             pct = gs.progress_pct(done, of)
             if pct is None:
                 self.bar_plain()
@@ -1203,6 +1264,7 @@ class Window(QMainWindow):
         job, self.cur, self.dl = self.cur, None, None
         self.thumbs.resume()
         self.cancel.setEnabled(False)
+        self.result_shown = True
         if self.cancelled:
             self.finish_bar(False)
             self.route.cancel()

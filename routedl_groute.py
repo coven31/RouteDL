@@ -63,6 +63,10 @@ class RouteInfo:
                 self.reason = "Прямое соединение не прошло проверку: недоступен хост %s" % mh.group(1)
             elif "напрямую: нет соединения с сайтом" in line:
                 self.reason = "Сайт не открылся напрямую"
+            elif "сайт отказал по IP или стране" in line:
+                self.reason = "Сайт отказал по IP или стране"
+            elif "Cloudflare challenge" in line:
+                self.reason = "Сайт требует проверку Cloudflare"
             elif "ни одна стратегия не сработала" in line:
                 self.reason = "Ни одна стратегия обхода не открыла сайт"
             elif "сайт не открывается ни одним из маршрутов" in line:
