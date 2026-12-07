@@ -16,17 +16,17 @@ import routedl_gurl as gu  # noqa: E402
 class AddsScheme(unittest.TestCase):
     def test_bare_domains(self):
         cases = {
-            "fapello.com/lawwender": "https://fapello.com/lawwender",
-            "fapello.com/lawwender/": "https://fapello.com/lawwender/",
-            "goonbox.cr/u/nuts800": "https://goonbox.cr/u/nuts800",
+            "site-a.example/user1": "https://site-a.example/user1",
+            "site-a.example/user1/": "https://site-a.example/user1/",
+            "site-b.example/u/user2": "https://site-b.example/u/user2",
             "www.youtube.com/watch?v=abc": "https://www.youtube.com/watch?v=abc",
             "example.com": "https://example.com",
             "example.com:8080/x": "https://example.com:8080/x",
             "sub.domain.example.co.uk/p#f": "https://sub.domain.example.co.uk/p#f",
             "example.com?q=1": "https://example.com?q=1",
             "//example.com/x": "https://example.com/x",
-            "  fapello.com/x  ": "https://fapello.com/x",
-            "\tgoonbox.cr/u/a\n": "https://goonbox.cr/u/a",
+            "  site-a.example/x  ": "https://site-a.example/x",
+            "\tsite-b.example/u/a\n": "https://site-b.example/u/a",
         }
         for src, want in cases.items():
             self.assertEqual(gu.normalize_url(src), want, repr(src))
@@ -36,12 +36,12 @@ class AddsScheme(unittest.TestCase):
         self.assertEqual(gu.normalize_url("xn--e1afmkfd.xn--p1ai/"), "https://xn--e1afmkfd.xn--p1ai/")
 
     def test_idempotent(self):
-        for src in ("fapello.com/lawwender", "example.com:8080/x", "//example.com/x", "пример.рф"):
+        for src in ("site-a.example/user1", "example.com:8080/x", "//example.com/x", "пример.рф"):
             once = gu.normalize_url(src)
             self.assertEqual(gu.normalize_url(once), once, src)
 
     def test_result_is_accepted_by_window_check(self):
-        out = gu.normalize_url("fapello.com/lawwender")
+        out = gu.normalize_url("site-a.example/user1")
         self.assertTrue(out.lower().startswith(("http://", "https://")))
 
 

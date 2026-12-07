@@ -35,8 +35,8 @@ def info(n=5):
 
 
 class CloudflareReason(unittest.TestCase):
-    LINES = ("[fapello][error] ChallengeError: Cloudflare challenge (403 Forbidden) for 'https://fapello.com/x/'",
-             "[fapello][warning] Cloudflare challenge")
+    LINES = ("[site-a][error] ChallengeError: Cloudflare challenge (403 Forbidden) for 'https://site-a.example/x/'",
+             "[site-a][warning] Cloudflare challenge")
 
     def test_reason_from_log_line(self):
         for line in self.LINES:

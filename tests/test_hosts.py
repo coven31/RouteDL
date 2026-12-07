@@ -9,21 +9,21 @@ import os, sys, unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import routedl_cli as c
 
-OUT = """https://girlsreleased.com/set/1
-| https://imx.to/i/aaa
-| https://imx.to/i/bbb
+OUT = """https://page-host.example/set/1
+| https://files-host.example/i/aaa
+| https://files-host.example/i/bbb
 | https://pixhost.to/show/1/a.jpg
 ftp://skip.me/x
 not a url
-https://i.imx.to/c.jpg
+https://i.files-host.example/c.jpg
 """
 
 
 class Hosts(unittest.TestCase):
     def test_parse(self):
         h = c.hosts_from_urls(OUT)
-        self.assertEqual(list(h), ["girlsreleased.com", "imx.to", "pixhost.to", "i.imx.to"])
-        self.assertEqual(h["imx.to"], "https://imx.to/i/aaa")  # первый образец, префикс "| " снят
+        self.assertEqual(list(h), ["page-host.example", "files-host.example", "pixhost.to", "i.files-host.example"])
+        self.assertEqual(h["files-host.example"], "https://files-host.example/i/aaa")  # первый образец, префикс "| " снят
 
     def test_limit(self):
         text = "\n".join(f"https://h{i}.example/x" for i in range(12))
@@ -35,19 +35,19 @@ class Hosts(unittest.TestCase):
 
 class Choose(unittest.TestCase):
     def test_all_hosts(self):
-        r = {"a": {"p.com", "imx.to"}, "b": {"p.com", "imx.to", "pix.to"}}
-        self.assertEqual(c.choose_strategy(r, "p.com", ["imx.to", "pix.to"]), ("b", []))
+        r = {"a": {"p.com", "files-host.example"}, "b": {"p.com", "files-host.example", "pix.to"}}
+        self.assertEqual(c.choose_strategy(r, "p.com", ["files-host.example", "pix.to"]), ("b", []))
 
     def test_most_hosts_fallback(self):
-        r = {"a": {"p.com"}, "b": {"p.com", "imx.to"}}
-        self.assertEqual(c.choose_strategy(r, "p.com", ["imx.to", "pix.to"]), ("b", ["pix.to"]))
+        r = {"a": {"p.com"}, "b": {"p.com", "files-host.example"}}
+        self.assertEqual(c.choose_strategy(r, "p.com", ["files-host.example", "pix.to"]), ("b", ["pix.to"]))
 
     def test_tie_first_wins(self):
-        r = {"a": {"p.com", "imx.to"}, "b": {"p.com", "pix.to"}}
-        self.assertEqual(c.choose_strategy(r, "p.com", ["imx.to", "pix.to"])[0], "a")
+        r = {"a": {"p.com", "files-host.example"}, "b": {"p.com", "pix.to"}}
+        self.assertEqual(c.choose_strategy(r, "p.com", ["files-host.example", "pix.to"])[0], "a")
 
     def test_origin_required(self):
-        self.assertEqual(c.choose_strategy({"a": {"imx.to"}}, "p.com", ["imx.to"]), (None, []))
+        self.assertEqual(c.choose_strategy({"a": {"files-host.example"}}, "p.com", ["files-host.example"]), (None, []))
 
     def test_no_hosts(self):
         self.assertEqual(c.choose_strategy({"a": {"p.com"}}, "p.com", []), ("a", []))
@@ -72,10 +72,10 @@ class Rung(unittest.TestCase):
 
     def ctx(self):
         return {"origin": "https://p.com/", "tool": "gallery",
-                "hosts": {"imx.to": "https://imx.to/i/a", "pix.to": "https://pix.to/a.jpg"}}
+                "hosts": {"files-host.example": "https://files-host.example/i/a", "pix.to": "https://pix.to/a.jpg"}}
 
     def test_blocked_host_skips_direct(self):
-        c.probe_origin = lambda u, proxy=None, t=8: None if "imx.to" in u else 200
+        c.probe_origin = lambda u, proxy=None, t=8: None if "files-host.example" in u else 200
         c.run_job = lambda ctx, proxy: self.fail("run_job не должен вызываться")
         self.assertEqual(c.rung_direct(self.ctx())[0], "skip")
 
@@ -113,11 +113,11 @@ class Flaky(unittest.TestCase):
             return None if len(calls) == 1 else 200
 
         c.probe_origin = fake
-        self.assertEqual(c.bad_hosts({"imx.to": "https://imx.to/i/a"}, None), [])
+        self.assertEqual(c.bad_hosts({"files-host.example": "https://files-host.example/i/a"}, None), [])
 
     def test_two_failures_is_bad(self):
         c.probe_origin = lambda u, proxy=None, t=8: None
-        self.assertEqual(c.bad_hosts({"imx.to": "https://imx.to/i/a"}, None), ["imx.to"])
+        self.assertEqual(c.bad_hosts({"files-host.example": "https://files-host.example/i/a"}, None), ["files-host.example"])
 
     def test_empty_discovery_is_unknown(self):
         c.gdl_hosts = lambda ctx, proxy, flag: {}
