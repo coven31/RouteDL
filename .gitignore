@@ -43,3 +43,5 @@ cache/
 cover_urls.txt
 cover_out.txt
 artifacts/
+release/
+RouteDL-Portable.zip
