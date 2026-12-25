@@ -39,3 +39,6 @@ runtime/
 
 tests/test_gallery.py
 cache/
+cover_urls.txt
+cover_out.txt
+artifacts/

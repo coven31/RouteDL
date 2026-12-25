@@ -733,8 +733,8 @@ def probe_names(ctx, proxy):
         except OSError:
             text = ""
         entries = nm.parse_probe(text)
-        if r.returncode != 0 and not entries:
-            return None
+        if r.returncode != 0:
+            return None  # неполный проход не кэшируем: план может быть неполным
         return nm.make_plan(entries)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -1315,7 +1315,7 @@ def main():
         log("--audio работает только с yt-dlp, игнорирую")
         a.audio = None
     if a.info and tool != "yt":
-        print('[RouteDL-INFO] {"tool": "gallery"}', flush=True)
+        print('[RouteDL-INFO] {"tool": "gallery", "complete": false}', flush=True)
 
     ctx = {"tool": tool, "url": a.url, "audio": a.audio, "cover": a.cover, "quality": a.quality,
            "domain": domain, "origin": f"https://{host}/", "refresh": a.refresh,
@@ -1376,6 +1376,8 @@ def main():
             res["warnings"] = list(plan["warnings"]) if plan else []
         if tool == "gallery" and isinstance(res, dict) and a.with_thumbs and CFG.get("thumbs") is not False:
             thumbs_info(ctx, res, step)
+        if isinstance(res, dict):
+            res["complete"] = True
         print("[RouteDL-INFO] " + json.dumps(res or {}, ensure_ascii=False), flush=True)
     if step is None and rc != 0:
         log("сайт не открывается ни одним из маршрутов")

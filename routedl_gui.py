@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import time
+import codecs
 
 from PySide6.QtCore import QSize, Qt, QProcess, QProcessEnvironment, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QPalette, QPixmap
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
 from routedl_icon import draw_icon
 import routedl_theme as th
 import routedl_i18n as i18n
+import routedl_storage as storage
 import routedl_gsel as gs
 import routedl_gname as gn
 import routedl_gthumb as gt
@@ -117,7 +119,7 @@ INFO_PORT_OFFSET = "300"  # запрос сведений живёт на пор
 PERCENT_RE = re.compile(r"^\[download\]\s+(\d+(?:\.\d+)?)%")
 ITEM_RE = re.compile(r"^\[download\]\s+Downloading item (\d+) of (\d+)")
 FILE_RE = re.compile(r"^[A-Za-z]:\\")
-MARK = {"wait": "⏳", "run": "▶", "ok": "✔", "fail": "✖", "cancel": "■"}
+MARK = {"wait": "⏳", "run": "▶", "ok": "✔", "fail": "✖", "cancel": "■", "restored": "⏸"}
 HINT_COLOR = th.DARK["warn"]
 OK_COLOR = th.DARK["ok"]
 ERR_COLOR = th.DARK["err"]
@@ -179,32 +181,22 @@ CFG_PATH = os.path.join(BASE, "routedl.json")
 
 
 def load_cfg():
-    try:
-        with open(CFG_PATH, encoding="utf-8") as f:
-            d = json.load(f)
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return storage.load_json(CFG_PATH, {})
 
 
 def save_cfg(**kv):
     d = load_cfg()
     d.update(kv)
-    try:
-        with open(CFG_PATH, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False, indent=1)
-    except OSError:
-        pass
+    storage.save_json_atomic(CFG_PATH, d)
 
 
 def downloads_dir():
-    try:
-        with open(os.path.join(BASE, "routedl.json"), encoding="utf-8") as f:
-            cfg = json.load(f)
-        if isinstance(cfg, dict) and cfg.get("downloads"):
-            return cfg["downloads"]
-    except (OSError, ValueError):
-        pass
+    cfg = load_cfg()
+    if cfg.get("downloads"):
+        return cfg["downloads"]
+    env = os.environ.get("ROUTEDL_DOWNLOADS")
+    if env:
+        return env
     return os.path.join(BASE, "downloads")
 
 
@@ -245,6 +237,7 @@ class Window(QMainWindow):
         self.info_for = ""        # ссылка запущенного запроса
         self.info_done_url = ""   # ссылка, по которой запрос завершён (успешно или нет)
         self.bufs = {}
+        self.decoders = {}
         self.lines = []
         self.cancelled = False
         self.type_forced = False  # «Видео» заблокировано, т.к. у ссылки нет видеодорожки
@@ -259,6 +252,7 @@ class Window(QMainWindow):
         self.status_idle = True   # C2: в статусе «Готов к работе»: статус и полоса места не занимают
         self.result_shown = False  # C2: итог последней загрузки на экране, полоса остаётся видимой
         self.bar_in_list = False   # C2: полоса стоит под шапкой галереи (идёт получение списка файлов)
+        self.gallery_loading = False  # 3.2: идёт получение полного списка файлов галереи
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -598,6 +592,10 @@ class Window(QMainWindow):
         self.log.appendPlainText(tr_line(line))
 
     def update_go(self, *_):
+        if self.gallery_loading:
+            self.go.setEnabled(False)
+            self.go.setText("Получаю список файлов…")
+            return
         blocked = not self.pl_row.isHidden() and not self.pl_check.isChecked()
         self.go.setEnabled(not blocked)
         url = self.url.text().strip()
@@ -686,16 +684,17 @@ class Window(QMainWindow):
     def save_queue(self):
         """Ожидающие и идущее задания пишутся в queue.json: после сбоя или закрытия очередь не теряется."""
         keys = ("url", "args", "title", "sub", "gallery", "total")
-        items = [{k: j[k] for k in keys} for j in self.jobs if j["state"] in ("wait", "run")]
+        items = [{k: j[k] for k in keys} for j in self.jobs if j["state"] in ("wait", "run", "restored")]
         if items == self.saved_q:
             return
-        self.saved_q = items
         try:
             with open(QUEUE + ".tmp", "w", encoding="utf-8") as f:
                 json.dump(items, f, ensure_ascii=False, indent=1)
             os.replace(QUEUE + ".tmp", QUEUE)
-        except OSError:
-            pass
+        except OSError as e:
+            self.append(f"Не удалось сохранить очередь: {e}")
+            return
+        self.saved_q = items
 
     def load_queue(self):
         try:
@@ -707,7 +706,7 @@ class Window(QMainWindow):
                     self.jobs.append({"url": str(d.get("url") or ""), "args": [str(x) for x in d["args"]],
                                       "title": str(d.get("title") or d.get("url") or ""),
                                       "sub": str(d.get("sub") or "video"), "gallery": bool(d.get("gallery")),
-                                      "total": int(d.get("total") or 0), "state": "wait"})
+                                      "total": int(d.get("total") or 0), "state": "restored"})
         except (OSError, ValueError, TypeError):
             return
         if self.jobs:
@@ -718,6 +717,10 @@ class Window(QMainWindow):
 
     def resume_queue(self, *_):
         self.resume.setVisible(False)
+        for j in self.jobs:
+            if j["state"] == "restored":
+                j["state"] = "wait"
+        self.refresh_list()
         self.pump()
 
     def build_job(self):
@@ -925,6 +928,7 @@ class Window(QMainWindow):
         self.kill_tree(stale)
         self.info_url = self.info_for = url
         self.info_done_url = ""
+        self.gallery_loading = False
         self.reset_info()
         self.title_lbl.setText("Получаю информацию о ссылке…")
         args = ["-u", CLI, url, "--info"]
@@ -936,6 +940,15 @@ class Window(QMainWindow):
         self.info.start(PY, args)
 
     def apply_info(self, d):
+        if d.get("tool") == "gallery" and d.get("complete") is False:
+            # Промежуточное сообщение: галерея ещё считается, ждём полных сведений.
+            self.info_data = d
+            self.gallery_loading = True
+            self.title_lbl.setText("Галерея изображений: считаю файлы…")
+            self.go.setEnabled(False)
+            self.go.setText("Получаю список файлов…")
+            return
+        self.gallery_loading = False
         self.info_data = d
         self.info_done_url = self.info_for  # сведения получены: не ждём завершения процесса
         if d.get("tool") != "yt":
@@ -1143,6 +1156,7 @@ class Window(QMainWindow):
         if os.name == "nt" and modifier:
             modifier(hide_console)
         self.bufs[p] = ""
+        self.decoders[p] = codecs.getincrementaldecoder("utf-8")(errors="replace")
         p.readyReadStandardOutput.connect(lambda pr=p: self.on_output(pr))
         p.finished.connect(lambda code, _st, pr=p: self.on_finished(pr, code))
         p.errorOccurred.connect(lambda err, pr=p: self.on_error(pr, err))
@@ -1163,9 +1177,12 @@ class Window(QMainWindow):
     # ---------- вывод ядра ----------
     def on_output(self, p):
         kind = "dl" if p is self.dl else "info" if p is self.info else None
-        data = bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace")
         if kind is None:
+            p.readAllStandardOutput()
             return
+        decoder = self.decoders.get(p)
+        raw = bytes(p.readAllStandardOutput())
+        data = decoder.decode(raw, final=False) if decoder else raw.decode("utf-8", errors="replace")
         buf = self.bufs.get(p, "") + data.replace("\r\n", "\n").replace("\r", "\n")
         *done, self.bufs[p] = buf.split("\n")
         for line in done:
@@ -1241,13 +1258,17 @@ class Window(QMainWindow):
 
     def on_finished(self, p, code):
         kind = "dl" if p is self.dl else "info" if p is self.info else None
+        decoder = self.decoders.pop(p, None)
         rest = self.bufs.pop(p, "")
+        if decoder is not None:
+            rest += decoder.decode(b"", final=True)
         if kind is None:
             return
         if rest.strip():
             self.handle_line(kind, rest)
         if kind == "info":
             self.info = None
+            self.gallery_loading = False
             self.info_done_url = self.info_for
             self.update_go()
             self.bar_idle()

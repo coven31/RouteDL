@@ -107,6 +107,7 @@ EN = {
     "Не удалось выполнить проверку сети": "Network check failed",
     "Результат скопирован в буфер обмена: вставьте его в issue": "Result copied to the clipboard: paste it into an issue",
     "Галерея изображений: считаю файлы…": "Image gallery: counting files…",
+    "Получаю список файлов…": "Fetching file list…",
     "Галерея изображений (число файлов узнать не удалось)": "Image gallery (could not count the files)",
     "Сохранится как: MP3": "Will be saved as: MP3",
     "Сохранится как: FLAC (без потерь)": "Will be saved as: FLAC (lossless)",
@@ -186,6 +187,7 @@ _PAT = [
     (r"Источник: (.*), без потерь", r"Source: \1, lossless"),
     (r"Источник: (.*), сжатый \(с потерями\)", r"Source: \1, lossy"),
     (r"Не удалось запустить (.*)", r"Failed to start \1"),
+    (r"Не удалось сохранить очередь: (.*)", r"Failed to save queue: \1"),
     # результат «Тест сети»
     (r"(\S+\s+)открывается напрямую", r"\1opens directly"),
     (r"(\S+\s+)помогает обход: (.*)", r"\1bypass helps: \2"),

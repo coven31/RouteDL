@@ -321,7 +321,7 @@ class ThumbService:
                 return
             for i, url in pairs:
                 cur = self.running.get(i) or self.pending.get(i)
-                if cur is not None and cur.url == url:
+                if cur is not None and cur.url == url and not cur.cancel.is_set():
                     continue
                 if cur is not None:
                     self._cancel(i)
@@ -336,9 +336,9 @@ class ThumbService:
 
     def _cancel(self, i):
         self.pending.pop(i, None)
-        job = self.running.pop(i, None)
+        job = self.running.get(i)
         if job is not None:
-            job.cancel.set()
+            job.cancel.set()  # слот освобождается только после реального завершения _work()
 
     # --- выполнение ---
     def _pump(self):
