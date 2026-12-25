@@ -26,6 +26,7 @@ from routedl_icon import draw_icon
 import routedl_theme as th
 import routedl_i18n as i18n
 from routedl_config import load_cfg, save_cfg, downloads_dir  # 5: конфиг вынесен в отдельный модуль
+from routedl_paths import get_data_dir, data_path  # 11: portable / installed data dirs
 import routedl_gsel as gs
 import routedl_gname as gn
 import routedl_gthumb as gt
@@ -110,7 +111,7 @@ def child_python():
 
 
 PY = child_python()
-QUEUE = os.environ.get("ROUTEDL_QUEUE") or os.path.join(BASE, "queue.json")  # переменная нужна автотестам
+QUEUE = os.environ.get("ROUTEDL_QUEUE") or data_path("queue.json")  # 11: data dir, переменная нужна автотестам
 
 BUCKETS = [(2160, "4K"), (1440, "2K"), (1080, "1080"), (720, "720"), (480, "480"), (360, "360"), (240, "240")]
 CODEC_NAMES = {"mp4a": "AAC", "aac": "AAC", "opus": "Opus", "mp3": "MP3", "vorbis": "Vorbis",
@@ -179,7 +180,7 @@ def valid_url(text):
     return t.startswith(("http://", "https://")) and "\n" not in t
 
 
-CFG_PATH = os.path.join(BASE, "routedl.json")  # совместимость: используется в choose_folder
+CFG_PATH = data_path("routedl.json")  # 11: data dir (совместимость)
 
 
 def apply_theme(app, dark=True):
@@ -279,7 +280,7 @@ class HistoryDialog(QDialog):
 
     def _load(self):
         from collections import deque
-        path = os.path.join(BASE, "history.jsonl")
+        path = data_path("history.jsonl")
         dq = deque(maxlen=200)
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
@@ -526,7 +527,7 @@ class Window(QMainWindow):
         self.gal_list.set_tile_size(self.gal_size.currentData())
         self.gal_size.currentIndexChanged.connect(self.on_gal_size)
         self.gal_list.thumbs_toggled.connect(self.gal_size.setVisible)
-        self.thumbs = ThumbManager(self.gal_list, PY, CLI, BASE, self.kill_tree)  # миниатюры плиток (B2)
+        self.thumbs = ThumbManager(self.gal_list, PY, CLI, get_data_dir(), self.kill_tree)  # 11: кэш в data dir
         self.gal_hint = TLabel("")
         self.gal_hint.setWordWrap(True)
         gv.addWidget(self.gal_hint)
@@ -1670,7 +1671,7 @@ class Window(QMainWindow):
 
     def save_history(self, job, state):
         """9.2: append полных данных загрузки в history.jsonl (URL, название, состояние)."""
-        path = os.path.join(BASE, "history.jsonl")
+        path = data_path("history.jsonl")
         rec = {"time": time.strftime("%Y-%m-%d %H:%M"), "url": job.get("url", ""),
                "title": job.get("title", ""), "sub": job.get("sub", "video"), "state": state}
         try:

@@ -1,11 +1,14 @@
 """Настройки RouteDL: чтение/запись routedl.json и determination папки загрузок.
-5: вынесено из routedl_gui.py для уменьшения монолита."""
+5: вынесено из routedl_gui.py для уменьшения монолита.
+11: данные хранятся в data dir (портативный или %LOCALAPPDATA%)."""
 import os
 
 from routedl_storage import load_json, save_json_atomic
+from routedl_paths import get_data_dir, ensure_data_dir
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-CFG_PATH = os.path.join(BASE, "routedl.json")
+ensure_data_dir()
+CFG_PATH = os.path.join(get_data_dir(), "routedl.json")
 
 
 def load_cfg():
@@ -25,4 +28,5 @@ def downloads_dir():
     env = os.environ.get("ROUTEDL_DOWNLOADS")
     if env:
         return env
-    return os.path.join(BASE, "downloads")
+    # 11: по умолчанию downloads в data dir (портативный или %LOCALAPPDATA%)
+    return os.path.join(get_data_dir(), "downloads")

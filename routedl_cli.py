@@ -9,6 +9,7 @@ import routedl_sel as sel
 import routedl_names as nm
 import routedl_sig as sg
 import routedl_thumbs as th
+from routedl_paths import get_data_dir, data_path, ensure_data_dir  # 11: portable / installed data dirs
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 T0 = time.monotonic()  # 4.10: монотонные часы для интервалов
@@ -42,14 +43,15 @@ def save_json(path, data):
 BASE = os.path.dirname(os.path.abspath(__file__))
 __version__ = "0.2.0"  # 10: версия приложения для отображения в GUI
 BIN = os.path.join(BASE, "bin")
-CFG = load_json(os.path.join(BASE, "routedl.json"), {})  # необязательный конфиг рядом со скриптом
+ensure_data_dir()  # 11: создать data dir
+CFG = load_json(data_path("routedl.json"), {})  # 11: конфиг в data dir
 if not isinstance(CFG, dict):
     CFG = {}
-DOWNLOADS = os.environ.get("ROUTEDL_DOWNLOADS") or CFG.get("downloads") or os.path.join(BASE, "downloads")
+DOWNLOADS = os.environ.get("ROUTEDL_DOWNLOADS") or CFG.get("downloads") or data_path("downloads")
 CIADPI = os.path.join(BIN, "ciadpi.exe")
-CACHE = os.path.join(BASE, "route_cache.json")
-DPI_CACHE = os.path.join(BASE, "dpi_strategy.json")
-REPORT = os.path.join(BASE, "report.jsonl")
+CACHE = data_path("route_cache.json")  # 11: data dir
+DPI_CACHE = data_path("dpi_strategy.json")  # 11: data dir
+REPORT = data_path("report.jsonl")  # 11: data dir
 LIST_URLS = CFG.get("list_urls") or [
     "https://raw.githubusercontent.com/igareck/vpn-configs-for-russia/main/BLACK_VLESS_RUS.txt",
     "https://cdn.jsdelivr.net/gh/igareck/vpn-configs-for-russia@main/BLACK_VLESS_RUS.txt",
