@@ -17,14 +17,18 @@ MEM_MAX = 300  # картинок в памяти; вытесненные воз
 
 
 def enabled(cfg):
-    """Миниатюры включены, пока в routedl.json нет «thumbs»: false."""
-    return not (isinstance(cfg, dict) and cfg.get("thumbs") is False)
+    """Миниатюры включены, пока tile_size не «off» и thumbs не false (9.3: режим выкл)."""
+    if not isinstance(cfg, dict):
+        return True
+    if cfg.get("thumbs") is False:
+        return False
+    return cfg.get("tile_size") != "off"
 
 
 def tile_size(cfg):
-    """Размер плиток из routedl.json («tile_size»: s, m, l); по умолчанию мелкие."""
+    """Режим мини-галереи: off/s/m/l из routedl.json; по умолчанию мелкие (s)."""
     k = cfg.get("tile_size") if isinstance(cfg, dict) else None
-    return k if k in ("s", "m", "l") else "s"
+    return k if k in ("off", "s", "m", "l") else "s"
 
 
 # ---------- дисковый кэш ----------

@@ -14,6 +14,7 @@ last_run.txt
 HANDOFF*.md
 routedl_cli_v4_backup.py
 report.jsonl
+history.jsonl
 routedl.json
 checkpoint.md
 build/

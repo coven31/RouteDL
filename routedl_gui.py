@@ -220,19 +220,12 @@ class SettingsDialog(QDialog):
         folder_row.addWidget(self.folder_btn)
         lay.addRow(tr("Папка загрузок"), folder_row)
 
-        self.lang = QComboBox()
-        self.lang.addItem("Русский", "ru")
-        self.lang.addItem("English", "en")
-        idx = self.lang.findData(cfg.get("lang") or "ru")
-        self.lang.setCurrentIndex(max(idx, 0))
-        lay.addRow(tr("Язык"), self.lang)
-
-        self.theme = QComboBox()
-        self.theme.addItem(tr("Тёмная"), "dark")
-        self.theme.addItem(tr("Светлая"), "light")
-        idx = self.theme.findData("light" if cfg.get("theme") == "light" else "dark")
-        self.theme.setCurrentIndex(max(idx, 0))
-        lay.addRow(tr("Тема"), self.theme)
+        self.gallery_mode = QComboBox()  # 9.3: мини-галерея: off/s/m/l
+        for val, label in (("off", tr("Выкл")), ("s", tr("мелкие")), ("m", tr("средние")), ("l", tr("макс"))):
+            self.gallery_mode.addItem(label, val)
+        idx = self.gallery_mode.findData(gt.tile_size(cfg))
+        self.gallery_mode.setCurrentIndex(max(idx, 0))
+        lay.addRow(tr("Мини-галерея"), self.gallery_mode)
 
         self.clipboard = QComboBox()
         for val, label in (("off", tr("Выключено")), ("insert", tr("Только подставлять ссылку")),
@@ -261,30 +254,32 @@ class SettingsDialog(QDialog):
             self.folder.setText(d)
 
     def values(self):
-        return {"downloads": self.folder.text().strip(), "lang": self.lang.currentData(),
-                "theme": self.theme.currentData(), "clipboard": self.clipboard.currentData(),
-                "audio_fmt": self.audio_fmt.currentData()}
+        return {"downloads": self.folder.text().strip(), "tile_size": self.gallery_mode.currentData(),
+                "clipboard": self.clipboard.currentData(), "audio_fmt": self.audio_fmt.currentData()}
 
 
 class HistoryDialog(QDialog):
-    """9.2: история загрузок из report.jsonl (последние записи)."""
+    """9.2: история загрузок из history.jsonl (полные URL и названия, контекстное меню)."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle(tr("История загрузок"))
-        self.setMinimumSize(560, 360)
+        self.setMinimumSize(680, 360)
         lay = QVBoxLayout(self)
         self.list = QListWidget()
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._show_menu)
         lay.addWidget(self.list)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(self.reject)
         buttons.accepted.connect(self.accept)
         lay.addWidget(buttons)
+        self._records = []
         self._load()
 
     def _load(self):
         from collections import deque
-        path = os.path.join(BASE, "report.jsonl")
+        path = os.path.join(BASE, "history.jsonl")
         dq = deque(maxlen=200)
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
@@ -298,13 +293,42 @@ class HistoryDialog(QDialog):
                         continue
         except OSError:
             pass
-        for r in reversed(list(dq)):
-            ok = "✓" if r.get("ok") else "✖"
-            domain = r.get("domain") or "?"
-            tool = r.get("tool") or "?"
-            sec = r.get("sec") or 0
+        self._records = list(reversed(list(dq)))
+        marks = {"ok": "✓", "fail": "✖", "cancel": "■", "wait": "⏳", "run": "▶"}
+        for r in self._records:
+            mark = marks.get(r.get("state"), "?")
+            title = r.get("title") or r.get("url") or "?"
+            sub = r.get("sub") or "video"
             when = r.get("time") or ""
-            self.list.addItem(f"{ok} {when}  {domain}  [{tool}]  {sec:.0f}с")
+            self.list.addItem(f"{mark} {when}  [{sub}]  {title}")
+
+    def _show_menu(self, pos):
+        item = self.list.itemAt(pos)
+        if item is None:
+            return
+        row = self.list.row(item)
+        if not 0 <= row < len(self._records):
+            return
+        rec = self._records[row]
+        menu = QMenu(self)
+        menu.addAction(tr("Скопировать ссылку"), lambda: QGuiApplication.clipboard().setText(rec.get("url", "")))
+        menu.addAction(tr("Открыть папку"), self._open_folder)
+        menu.addAction(tr("Повторить"), lambda: self._retry(rec))
+        menu.exec(self.list.mapToGlobal(pos))
+
+    def _open_folder(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(downloads_dir()))
+
+    def _retry(self, rec):
+        """Передать ссылку в главное окно для повторной загрузки."""
+        url = rec.get("url", "")
+        if not url:
+            return
+        win = self.parent()
+        if win is not None and hasattr(win, "url"):
+            win.url.setText(url)
+            win.set_status("Ссылка из истории: нажмите «Проверить ссылку»", HINT_COLOR, hold=True)
+        self.accept()
 
 
 class Window(QMainWindow):
@@ -1639,9 +1663,21 @@ class Window(QMainWindow):
                 self.set_status(f"Ошибка (код {code}), подробности в логе", ERR_COLOR)
         if job is not None:
             job["state"] = state
+            self.save_history(job, state)  # 9.2: сохранить полные данные в историю
         self.refresh_list()
         self.update_go()
         self.pump()
+
+    def save_history(self, job, state):
+        """9.2: append полных данных загрузки в history.jsonl (URL, название, состояние)."""
+        path = os.path.join(BASE, "history.jsonl")
+        rec = {"time": time.strftime("%Y-%m-%d %H:%M"), "url": job.get("url", ""),
+               "title": job.get("title", ""), "sub": job.get("sub", "video"), "state": state}
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
 
     # ---------- папка, отчёт, окружение ----------
     def choose_folder(self):
@@ -1666,19 +1702,21 @@ class Window(QMainWindow):
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         vals = dlg.values()
+        old_tile = gt.tile_size(load_cfg())
         save_cfg(**vals)
-        if vals.get("lang"):
-            i18n.set_lang(vals["lang"])
-            self.retranslate()
-        if vals.get("theme"):
-            app = QApplication.instance()
-            apply_theme(app, vals["theme"] != "light")
-            self.dark = vals["theme"] != "light"
         if vals.get("audio_fmt"):
             idx = self.audio_fmt.findData(vals["audio_fmt"])
             if idx >= 0:
                 self.audio_fmt.setCurrentIndex(idx)
         self.update_audio_hint()
+        # 9.3: при изменении режима мини-галереи перезапросить сведения
+        new_tile = gt.tile_size(load_cfg())
+        if new_tile != old_tile:
+            self.gal_size.setCurrentIndex(max(0, self.gal_size.findData(new_tile if new_tile != "off" else "s")))
+            self.gal_list.set_tile_size(new_tile if new_tile != "off" else "s")
+            if self.info_done_url:
+                self.info_url = ""  # принудительно перезапросить сведения
+                self.fetch_info()
         self.set_status("Настройки сохранены", OK_COLOR)
 
     def show_history(self, *_):

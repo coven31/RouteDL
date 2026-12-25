@@ -92,6 +92,12 @@ EN = {
     "Версии": "Versions",
     "Версии движков выведены в диагностику": "Engine versions printed to diagnostics",
     "Идёт загрузка, получение сведений или обновление: подождите": "Download, info fetch or update in progress: please wait",
+    "Ссылка из истории: нажмите «Проверить ссылку»": "Link from history: click “Check link”",
+    "Мини-галерея": "Mini-gallery",
+    "Выкл": "Off",
+    "мелкие": "small",
+    "средние": "medium",
+    "макс": "max",
     "Резервные узлы": "Backup nodes",
     # бейдж маршрута
     "маршрут не выбран": "no route yet",
