@@ -89,6 +89,9 @@ EN = {
     "Настройки сохранены": "Settings saved",
     "История загрузок": "Download history",
     "📜 История": "📜 History",
+    "Версии": "Versions",
+    "Версии движков выведены в диагностику": "Engine versions printed to diagnostics",
+    "Идёт загрузка, получение сведений или обновление: подождите": "Download, info fetch or update in progress: please wait",
     "Резервные узлы": "Backup nodes",
     # бейдж маршрута
     "маршрут не выбран": "no route yet",
@@ -218,6 +221,7 @@ _PAT = [
     (r"Не удалось сохранить очередь: (.*)", r"Failed to save queue: \1"),
     (r"Конвертация в (.*): у длинных записей занимает несколько минут…", r"Converting to \1: long recordings take several minutes"),
     (r"Не удалось получить отчёт: (.*)", r"Failed to get report: \1"),
+    (r"Не удалось получить версии: (.*)", r"Failed to get versions: \1"),
     # результат «Тест сети»
     (r"(\S+\s+)открывается напрямую", r"\1opens directly"),
     (r"(\S+\s+)помогает обход: (.*)", r"\1bypass helps: \2"),

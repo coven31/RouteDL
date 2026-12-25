@@ -40,6 +40,7 @@ def save_json(path, data):
 
 
 BASE = os.path.dirname(os.path.abspath(__file__))
+__version__ = "0.2.0"  # 10: версия приложения для отображения в GUI
 BIN = os.path.join(BASE, "bin")
 CFG = load_json(os.path.join(BASE, "routedl.json"), {})  # необязательный конфиг рядом со скриптом
 if not isinstance(CFG, dict):
@@ -104,6 +105,15 @@ ORIG_BUILD = pn.build_config
 
 def log(msg):
     print(f"[RouteDL +{time.monotonic() - T0:.0f}с] {msg}", flush=True)
+
+
+EVENT_PREFIX = "[RouteDL-EVENT] "
+
+
+def emit_event(event_type, **data):
+    """6: структурированный протокол событий для GUI (параллельно с текстовым логом)."""
+    event = {"version": 1, "type": event_type, **data}
+    print(EVENT_PREFIX + json.dumps(event, ensure_ascii=False), flush=True)
 
 
 def err_lines(text):
@@ -509,11 +519,18 @@ def run(cmd, tool, first=None, skip_json=False, events=None, progress=None):
                 return
 
     threading.Thread(target=watchdog, daemon=True).start()
+    emit_event("download_started", tool=tool)  # 6: структурированное событие начала
     lines, files = [], 0
+    progress_re = re.compile(r"^\[download\]\s+(\d+(?:\.\d+)?)%\s+of\s+~?([\d.]+\s*\w+)\s+at\s+([\d.]+\s*\w+/s)(?:\s+ETA\s+(\d+:\d+))?")
     for line in p.stdout:
         if not (skip_json and line.startswith(("{", "http", "| "))):
             print(line, end="")
         lines.append(line)
+        if tool != "gallery":  # 6/9.8: структурированный прогресс yt-dlp для GUI
+            pm = progress_re.match(line.strip())
+            if pm:
+                emit_event("progress", percent=float(pm.group(1)), total=pm.group(2),
+                           speed=pm.group(3), eta=pm.group(4))
         if prog is not None and URL_LINE.match(line.strip()):  # прогресс получения списка: не чаще раза в секунду
             prog["done"] += 1
             if time.monotonic() - prog["t"] >= 1:
@@ -547,11 +564,14 @@ def run(cmd, tool, first=None, skip_json=False, events=None, progress=None):
     if state.get("storm"):
         msg = "ERROR: stalled, timed out: сетевые ошибки на каждом файле, маршрут прерван"
         print(msg)
+        emit_event("completed", rc=1, files=files, error="storm")  # 6
         return 1, text + "\n" + msg, files
     if state["killed"]:
         msg = f"ERROR: stalled, timed out: нет прогресса {state['limit']} с, загрузка прервана"
         print(msg)
+        emit_event("completed", rc=1, files=files, error="stalled")  # 6
         return 1, text + "\n" + msg, files
+    emit_event("completed", rc=p.returncode, files=files)  # 6
     return p.returncode, text, files
 
 
@@ -1295,6 +1315,7 @@ def main():
     ap.add_argument("--report", action="store_true", help="показать последние запуски (маршруты, стратегии, тайминги)")
     ap.add_argument("--selftest", action="store_true", help="проверить сеть по нескольким сайтам (без загрузок)")
     ap.add_argument("--redact", action="store_true", help="с --report: скрыть названия сайтов")
+    ap.add_argument("--versions", action="store_true", help="показать версии движков и RouteDL (для окна, 10)")
     ap.add_argument("--select", help="галерея: номера файлов из списка --info, например 1-3,5")
     ap.add_argument("--expect-sig", help="галерея: подпись списка из --info (поле sig), нужна для --select; режим выбора берётся из префикса c: или r:")
     ap.add_argument("--with-thumbs", action="store_true", help="с --info: добавить адреса миниатюр галереи (поле thumbs)")
@@ -1302,6 +1323,10 @@ def main():
     a = ap.parse_args()
     if a.report:
         print_report(a.redact)
+        return 0
+    if a.versions:  # 10: показать версии движков
+        print(versions())
+        print(f"RouteDL {__version__}")
         return 0
     if a.selftest:
         return selftest()

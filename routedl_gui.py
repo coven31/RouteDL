@@ -116,6 +116,7 @@ BUCKETS = [(2160, "4K"), (1440, "2K"), (1080, "1080"), (720, "720"), (480, "480"
 CODEC_NAMES = {"mp4a": "AAC", "aac": "AAC", "opus": "Opus", "mp3": "MP3", "vorbis": "Vorbis",
                "flac": "FLAC", "alac": "ALAC", "ac-3": "AC3", "ec-3": "E-AC3"}
 INFO_PREFIX = "[RouteDL-INFO] "
+EVENT_PREFIX = "[RouteDL-EVENT] "  # 6: структурированный протокол событий
 INFO_PORT_OFFSET = "300"  # запрос сведений живёт на портах +300 от рабочих
 PERCENT_RE = re.compile(r"^\[download\]\s+(\d+(?:\.\d+)?)%")
 ITEM_RE = re.compile(r"^\[download\]\s+Downloading item (\d+) of (\d+)")
@@ -612,6 +613,9 @@ class Window(QMainWindow):
         drow.addWidget(self.rep_btn)
         drow.addWidget(self.upd_btn)
         drow.addWidget(self.st_btn)
+        self.versions_btn = TButton("Версии")  # 10: показать версии движков
+        self.versions_btn.clicked.connect(self.show_versions)
+        drow.addWidget(self.versions_btn)
         drow.addSpacing(12)
         drow.addWidget(self.nodes)
         drow.addStretch(1)
@@ -947,7 +951,7 @@ class Window(QMainWindow):
 
     def pump(self):
         """Запускает следующее ожидающее задание, если ничего не качается."""
-        if self.dl is not None or self.queue_paused:  # 9.1: пауза очереди блокирует запуск следующих
+        if self.dl is not None or self.queue_paused or self.upd is not None:  # 9.1/10: пауза или обновление блокируют запуск
             self.update_pause_btn()
             return
         job = next((j for j in self.jobs if j["state"] == "wait"), None)
@@ -1467,6 +1471,13 @@ class Window(QMainWindow):
                 except ValueError:
                     pass
             return
+        if line.startswith(EVENT_PREFIX):  # 6: структурированные события от CLI
+            if kind == "dl":
+                try:
+                    self.on_dl_event(json.loads(line[len(EVENT_PREFIX):]))
+                except ValueError:
+                    pass
+            return
         pg = gs.parse_progress(line)
         if pg is not None:  # прогресс получения списка галереи: только в строку сведений, не в лог
             if kind == "info":
@@ -1521,6 +1532,30 @@ class Window(QMainWindow):
             self.set_status(prefix + line[len("[download]"):].strip())
             return  # строки прогресса не засоряют лог
         self.append(line)
+
+    def on_dl_event(self, ev):
+        """6/9.8: структурированные события загрузки от CLI (progress со скоростью, completed)."""
+        etype = ev.get("type")
+        if etype == "progress":
+            pct = ev.get("percent")
+            speed = ev.get("speed")
+            eta = ev.get("eta")
+            if pct is not None:
+                self.run["pct"] = pct
+                if self.bar.maximum() == 0:
+                    self.bar.setRange(0, 100)
+                self.bar.setValue(int(pct))
+                # 9.8: показать скорость и оставшееся время структурно
+                parts = [f"{pct:.1f}%"]
+                if speed:
+                    parts.append(speed)
+                if eta:
+                    parts.append(L("осталось {}", "remaining {}").format(eta))
+                self.set_status(" · ".join(parts))
+                self.update_job_row()
+        elif etype == "completed":
+            # Итог синхронизируется в on_finished по коду возврата; здесь ничего не нужно
+            pass
 
     def on_error(self, p, err):
         if err == QProcess.FailedToStart and (p is self.dl or p is self.info):
@@ -1650,6 +1685,31 @@ class Window(QMainWindow):
         """9.2: открыть окно истории загрузок."""
         HistoryDialog(self).exec()
 
+    def show_versions(self, *_):
+        """10: асинхронно показать версии движков через QProcess."""
+        p = QProcess(self)
+        p.setProcessChannelMode(QProcess.MergedChannels)
+        modifier = getattr(p, "setCreateProcessArgumentsModifier", None)
+        if os.name == "nt" and modifier:
+            modifier(hide_console)
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("PYTHONIOENCODING", "utf-8")
+        env.insert("PYTHONUTF8", "1")
+        p.setProcessEnvironment(env)
+        p.setWorkingDirectory(BASE)
+        self._versions_buf = []
+        p.readyReadStandardOutput.connect(lambda: self._versions_buf.append(bytes(p.readAllStandardOutput())))
+        p.finished.connect(lambda *_: self._versions_done(p))
+        p.errorOccurred.connect(lambda e: self.set_status(f"Не удалось получить версии: {p.errorString()}", ERR_COLOR))
+        p.start(PY, [CLI, "--versions"])
+
+    def _versions_done(self, p):
+        data = b"".join(self._versions_buf).decode("utf-8", errors="replace").strip()
+        self._versions_buf = []
+        self.append(data or "версии недоступны")
+        self.set_status("Версии движков выведены в диагностику", OK_COLOR)
+        p.deleteLater()
+
     def copy_report(self):
         """4.9: асинхронное получение отчёта через QProcess, без блокировки GUI."""
         p = QProcess(self)
@@ -1676,8 +1736,10 @@ class Window(QMainWindow):
         p.deleteLater()
 
     def update_engines(self):
-        if self.dl is not None or self.upd is not None:
-            self.set_status("Идёт загрузка или обновление: подождите", HINT_COLOR, hold=True)
+        busy = self.dl is not None or self.upd is not None or self.info is not None \
+               or (self.thumbs is not None and self.thumbs.proc is not None)  # 10: не обновлять при активных процессах
+        if busy:
+            self.set_status("Идёт загрузка, получение сведений или обновление: подождите", HINT_COLOR, hold=True)
             return
         p = self.upd = QProcess(self)
         p.setProcessChannelMode(QProcess.MergedChannels)
