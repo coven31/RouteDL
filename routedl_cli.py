@@ -11,7 +11,7 @@ import routedl_sig as sg
 import routedl_thumbs as th
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-T0 = time.time()
+T0 = time.monotonic()  # 4.10: монотонные часы для интервалов
 
 
 def load_json(path, default):
@@ -103,7 +103,7 @@ ORIG_BUILD = pn.build_config
 
 
 def log(msg):
-    print(f"[RouteDL +{time.time() - T0:.0f}с] {msg}", flush=True)
+    print(f"[RouteDL +{time.monotonic() - T0:.0f}с] {msg}", flush=True)
 
 
 def err_lines(text):
@@ -223,11 +223,11 @@ def pick_node(alive, origin, want_foreign):
             if not wait_port(port):
                 return None
             proxy = f"socks5h://127.0.0.1:{port}"
-            t0 = time.time()
+            t0 = time.monotonic()
             code = probe_origin(origin, proxy, 8)
             if code is None:
                 return None
-            ms = int((time.time() - t0) * 1000)
+            ms = int((time.monotonic() - t0) * 1000)
             cc = probe_country(proxy) if want_foreign else "?"
             keep = True
             return {"ms": ms, "cc": cc, "p": p, "port": port, "path": path}
@@ -485,12 +485,12 @@ def kill_tree(p):
 
 
 def run(cmd, tool, first=None, skip_json=False, events=None, progress=None):
-    prog = None if progress is None else {"done": 0, "of": progress.get("of"), "t": time.time()}
+    prog = None if progress is None else {"done": 0, "of": progress.get("of"), "t": time.monotonic()}
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          encoding="utf-8", errors="replace", env=env)
     stall = 180 if tool == "gallery" else 150
-    state = {"last": time.time(), "killed": False, "seen": False, "limit": stall, "post": False}
+    state = {"last": time.monotonic(), "killed": False, "seen": False, "limit": stall, "post": False}
 
     def watchdog():
         while p.poll() is None:
@@ -499,10 +499,10 @@ def run(cmd, tool, first=None, skip_json=False, events=None, progress=None):
                 done = count_done(events)
                 if done != state.get("ev_done", 0):
                     state["ev_done"] = done
-                    state["last"] = time.time()
+                    state["last"] = time.monotonic()
                     state["seen"] = True
             limit = POST_STALL if state["post"] else (stall if (state["seen"] or not first) else first)
-            if time.time() - state["last"] > limit:
+            if time.monotonic() - state["last"] > limit:
                 state["killed"] = True
                 state["limit"] = limit
                 kill_tree(p)
@@ -516,8 +516,8 @@ def run(cmd, tool, first=None, skip_json=False, events=None, progress=None):
         lines.append(line)
         if prog is not None and URL_LINE.match(line.strip()):  # прогресс получения списка: не чаще раза в секунду
             prog["done"] += 1
-            if time.time() - prog["t"] >= 1:
-                prog["t"] = time.time()
+            if time.monotonic() - prog["t"] >= 1:
+                prog["t"] = time.monotonic()
                 print("[RouteDL-PROGRESS] " + json.dumps({"done": prog["done"], "of": prog["of"]}), flush=True)
         if line.startswith(POST_MARKS):
             state["post"] = True
@@ -541,7 +541,7 @@ def run(cmd, tool, first=None, skip_json=False, events=None, progress=None):
         if progress:
             state["seen"] = True
         if tool != "gallery" or progress:
-            state["last"] = time.time()
+            state["last"] = time.monotonic()
     p.wait()
     text = "".join(lines)
     if state.get("storm"):
@@ -985,12 +985,12 @@ def ladder(seq, start, ctx):
             net_blocked = True
         if step == "proxy":
             ctx["chain"] = ctx["force_chain"] or net_blocked or ctx["cached_chain"]
-        t_rung = time.time()
+        t_rung = time.monotonic()
         st, rc, text = RUNGS[step](ctx)
         errs = err_lines(text or "")
         why = (None if not rc else "disk" if DISK_RE.search(errs) else "http" if HTTP_RE.search(errs)
                else "net" if NET_RE.search(errs) else "other")
-        ctx["trace"].append({"rung": step, "status": st, "rc": rc, "sec": round(time.time() - t_rung, 1),
+        ctx["trace"].append({"rung": step, "status": st, "rc": rc, "sec": round(time.monotonic() - t_rung, 1),
                              "strategy": ctx.pop("strategy", None),
                              "chain": ctx["chain"] if step == "proxy" else None,
                              "cc": ctx.pop("cc", None), "err": why})
@@ -1080,10 +1080,27 @@ def gallery_info(entries_text, files_text, limit=1000):
 
 def write_report(ctx, domain, rc, start):
     rec = {"time": datetime.now().strftime("%Y-%m-%d %H:%M"), "domain": domain, "tool": ctx["tool"],
-           "ok": rc == 0, "rc": rc, "sec": round(time.time() - T0), "start": start, "trace": ctx["trace"]}
+           "ok": rc == 0, "rc": rc, "sec": round(time.monotonic() - T0), "start": start, "trace": ctx["trace"]}
     try:
         with open(REPORT, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        if os.path.getsize(REPORT) > 1024 * 1024:  # 12: ротация при превышении 1 МБ
+            rotate_report()
+    except OSError:
+        pass
+
+
+def rotate_report(max_lines=500):
+    """Оставляет в report.jsonl последние max_lines записей (12: нет неограниченного роста)."""
+    try:
+        with open(REPORT, encoding="utf-8") as f:
+            lines = f.readlines()
+        if len(lines) <= max_lines:
+            return
+        tmp = REPORT + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(lines[-max_lines:])
+        os.replace(tmp, REPORT)
     except OSError:
         pass
 
@@ -1112,11 +1129,21 @@ def report_salt():
 
 
 def print_report(redact, n=15):
+    from collections import deque
+    dq = deque(maxlen=n)  # 12: не читать весь файл, только последние n строк
     try:
-        with open(REPORT, encoding="utf-8") as f:
-            rows = [json.loads(l) for l in f.read().splitlines()[-n:] if l.strip()]
-    except (OSError, ValueError):
-        rows = []
+        with open(REPORT, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    dq.append(json.loads(line))  # 12: повреждённая строка не обнуляет весь отчёт
+                except ValueError:
+                    continue
+    except OSError:
+        pass
+    rows = list(dq)
     if not rows:
         print("отчёт пуст: сначала выполните несколько загрузок")
         return

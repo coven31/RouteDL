@@ -72,6 +72,11 @@ class GallerySel:
         if self.selectable:
             self._on = set()
 
+    def invert(self):
+        """9.11: инвертировать выбор отдельных файлов."""
+        if self.selectable:
+            self._on = set(range(len(self.items))) - self._on
+
     def counter_text(self):
         if self.selectable:
             return f"Выбрано {self.n_selected} из {self.total}"

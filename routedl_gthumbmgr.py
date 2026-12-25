@@ -37,6 +37,10 @@ class ThumbManager(QObject):
         self.timer.setSingleShot(True)
         self.timer.setInterval(DEBOUNCE_MS)
         self.timer.timeout.connect(self.refresh)
+        self.sweep_timer = QTimer(self)  # 12: периодическая очистка дискового кэша
+        self.sweep_timer.setInterval(5 * 60 * 1000)  # 5 минут
+        self.sweep_timer.timeout.connect(self.sweep)
+        self.sweep_timer.start()
         view.view_changed.connect(self.schedule)
 
     # ---------- жизненный цикл ----------
@@ -172,6 +176,13 @@ class ThumbManager(QObject):
         self.crashes += 1
         if self.ctl is not None:
             self.ctl.process_died()
+            if self.crashes < MAX_RESPAWN:  # 12: ограниченная повторная попытка через таймер
+                QTimer.singleShot(1000, self.retry_spawn)
+
+    def retry_spawn(self):
+        """Повторная попытка запуска процесса миниатюр после аварии (12)."""
+        if self.proc is None and self.ctl is not None and self.crashes < MAX_RESPAWN:
+            self.spawn()
 
     def on_error(self, p, err):
         if err == QProcess.ProcessError.FailedToStart:

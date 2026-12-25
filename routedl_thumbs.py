@@ -211,7 +211,7 @@ def fetch_thumb(url, referer, out_dir, proxy=None, timeout=TIMEOUT_DIRECT, max_b
     headers = {"User-Agent": UA, "Accept": "image/*,*/*;q=0.5"}
     if referer:
         headers["Referer"] = referer
-    deadline = time.time() + timeout * 4
+    deadline = time.monotonic() + timeout * 4  # 4.10: монотонные часы для таймаута
     resp = None
     try:
         with requests.Session() as s:
@@ -247,7 +247,7 @@ def fetch_thumb(url, referer, out_dir, proxy=None, timeout=TIMEOUT_DIRECT, max_b
                 for chunk in resp.iter_content(CHUNK):
                     if cancelled():
                         return _fail("cancel")
-                    if time.time() > deadline:
+                    if time.monotonic() > deadline:
                         return _fail("net")
                     n += len(chunk)
                     if n > max_bytes:
@@ -377,10 +377,10 @@ class ThumbService:
         self.idle.notify_all()
 
     def wait_idle(self, timeout=5.0):
-        end = time.time() + timeout
+        end = time.monotonic() + timeout
         with self.idle:
             while self.pending or self.running:
-                left = end - time.time()
+                left = end - time.monotonic()
                 if left <= 0:
                     return False
                 self.idle.wait(left)
