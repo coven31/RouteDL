@@ -13,6 +13,13 @@ class Core(unittest.TestCase):
         for bad in ("", "http://x", "vless://@h:1", "vless://u@h"):
             self.assertIsNone(pn.parse_vless(bad))
 
+    def test_ipv6_endpoint(self):
+        line = "vless://11111111-1111-1111-1111-111111111111@[2001:db8::1]:443?security=tls"
+        n = pn.parse_vless(line)
+        self.assertEqual((n["host"], n["port"]), ("2001:db8::1", 443))
+        cfg = pn.build_config(n, 1234)
+        self.assertEqual(cfg["outbounds"][0]["settings"]["vnext"][0]["address"], "2001:db8::1")
+
     def test_config(self):
         cfg = pn.build_config(pn.parse_vless(V), 1234)
         self.assertEqual(cfg["inbounds"][0]["port"], 1234)
