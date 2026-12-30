@@ -54,20 +54,6 @@ python routedl_cli.py --report --redact                 # anonymous run report f
 
 Files go to `downloads\` next to the script. Optional `routedl.json`: `{"downloads": "D:\\Media", "nodes": false}`. The **Update engines** button updates yt-dlp and gallery-dl, since sites break them every 1-3 weeks.
 
-## Limitations
-
-- ByeDPI strategies depend on your ISP and there is no universal one. Tested so far on a single ISP: **testers wanted**.
-- A local strategy changes how the connection is made, not the address, so sites that block by IP or country stay blocked. Backup nodes can help, but they are public and anonymous.
-- Logins and cookies are intentionally **not supported** (privacy). Age-restricted and private videos will not download.
-- Windows only for now. No signed installer yet.
-- imx.to: gallery-dl 1.32.19 cannot read this site's pages (fixed upstream, waiting for the next gallery-dl release).
-
-## Help wanted
-
-Quick network check (no downloads): `python routedl_cli.py --selftest` prints which sites open directly and which need the bypass. Paste the output into an issue.
-
-Run a few downloads, then `python routedl_cli.py --report --redact` (or the **Report** button) and attach the output to an issue. The report contains no links, and with `--redact` domains are replaced by salted hashes.
-
 ## Legal
 
 Use RouteDL only for content you have the right to download and in line with the laws of your country and the terms of the sites. Network-bypass tools may be regulated in your jurisdiction; you are responsible for how you use them.
