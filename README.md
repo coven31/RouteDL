@@ -1,8 +1,26 @@
 # RouteDL
 
-[![Последний релиз][release]](https://github.com/coven31/RouteDL/releases/latest) [![Windows 10 и 11, x64][windows]](docs/guide.md) [![Лицензия GPL-3.0][license]](LICENSE) [![Скачивания][downloads]](https://github.com/coven31/RouteDL/releases) &nbsp; [English](README.en.md)&nbsp;·&nbsp;**[Скачать](https://github.com/coven31/RouteDL/releases/latest)**
+[![Последний релиз][release]](https://github.com/coven31/RouteDL/releases/latest) [![Windows 10 и 11, x64][windows]](docs/guide.md) [![Лицензия GPL-3.0][license]](LICENSE) [![Скачивания][downloads]](https://github.com/coven31/RouteDL/releases) &nbsp; **Русский**&nbsp;·&nbsp;[English](README.en.md)
 
 **Скачивайте видео, аудио и галереи на Windows без VPN.** При блокировке сайта RouteDL автоматически пробует локальный [ByeDPI](https://github.com/hufrea/byedpi). По умолчанию ваш IP не меняется, а сторонние прокси отключены.
+
+<p align="center">
+  <a href="https://github.com/coven31/RouteDL/releases/latest/download/RouteDL-Setup.exe"><img src="docs/download-ru.svg" alt="Скачать для Windows x64 — RouteDL-Setup.exe"></a>
+  <a href="https://github.com/coven31/RouteDL/releases/latest/download/RouteDL-Portable.zip"><img src="docs/portable.svg" alt="Скачать без установки — RouteDL-Portable.zip"></a>
+</p>
+
+<details>
+<summary>Сборки не подписаны. <strong>Что делать, если появится SmartScreen?</strong></summary>
+
+[Сверьте SHA-256 с релизом](docs/guide.md#smartscreen). Если суммы не совпадают или антивирус сообщает об угрозе, не запускайте файл.
+
+Если вы доверяете источнику и Windows предупреждает только о неопознанном приложении, нажмите **«Подробнее»**, проверьте имя файла и выберите **«Выполнить в любом случае»**.
+
+![Предупреждение SmartScreen и расположение кнопок](docs/smartscreen-ru.png)
+
+*Снимок: [Christoph Reiter, MSYS2](https://www.msys2.org/docs/installer/), перевод и новая нумерация — [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).*
+
+</details>
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/queue-ru.png">
@@ -15,22 +33,6 @@
   <a href="docs/queue-ru.png"><img src="docs/queue-ru.png" width="23%" alt="Качество видео и очередь"></a>
   <a href="docs/light-ru.png"><img src="docs/light-ru.png" width="23%" alt="Светлая тема"></a>
 </p>
-
-<p align="center">
-  <a href="https://github.com/coven31/RouteDL/releases/latest/download/RouteDL-Setup.exe"><img src="docs/download-ru.svg" alt="Скачать для Windows x64 — RouteDL-Setup.exe"></a>
-  <a href="https://github.com/coven31/RouteDL/releases/latest/download/RouteDL-Portable.zip"><img src="docs/portable.svg" alt="Скачать без установки — RouteDL-Portable.zip"></a>
-</p>
-
-<details>
-<summary><strong>Первый запуск.</strong> Сборки не подписаны. Если SmartScreen предупредит о неопознанном приложении, проверьте файл, затем выберите <strong>«Подробнее» → «Выполнить в любом случае»</strong>.</summary>
-
-[Сверьте SHA-256 с релизом](docs/guide.md#smartscreen). Если суммы не совпадают или антивирус сообщает об угрозе, не запускайте файл.
-
-![Предупреждение SmartScreen и расположение кнопок](docs/smartscreen-ru.png)
-
-*Снимок: [Christoph Reiter, MSYS2](https://www.msys2.org/docs/installer/), перевод и новая нумерация — [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).*
-
-</details>
 
 - **Видео.** Выберите ролик с YouTube, Instagram или Pinterest и доступное качество вплоть до 4K.
 - **Аудио.** Сохраните исходную дорожку или выберите MP3 либо M4A с обложкой.

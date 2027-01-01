@@ -1,8 +1,26 @@
 # RouteDL
 
-[![Latest release][release]](https://github.com/coven31/RouteDL/releases/latest) [![Windows 10 and 11, x64][windows]](docs/guide.en.md) [![GPL-3.0 licence][license]](LICENSE) [![Downloads][downloads]](https://github.com/coven31/RouteDL/releases) &nbsp; [Русский](README.md)&nbsp;·&nbsp;**[Download](https://github.com/coven31/RouteDL/releases/latest)**
+[![Latest release][release]](https://github.com/coven31/RouteDL/releases/latest) [![Windows 10 and 11, x64][windows]](docs/guide.en.md) [![GPL-3.0 licence][license]](LICENSE) [![Downloads][downloads]](https://github.com/coven31/RouteDL/releases) &nbsp; [Русский](README.md)&nbsp;·&nbsp;**English**
 
 **Download videos, audio and galleries on Windows without a VPN.** If your ISP blocks a site, RouteDL automatically tries [ByeDPI](https://github.com/hufrea/byedpi) on your PC. Your IP stays the same and third-party proxies are off by default.
+
+<p align="center">
+  <a href="https://github.com/coven31/RouteDL/releases/latest/download/RouteDL-Setup.exe"><img src="docs/download-en.svg" alt="Download for Windows x64 — RouteDL-Setup.exe"></a>
+  <a href="https://github.com/coven31/RouteDL/releases/latest/download/RouteDL-Portable.zip"><img src="docs/portable.svg" alt="Download the portable build — RouteDL-Portable.zip"></a>
+</p>
+
+<details>
+<summary>These builds are unsigned. <strong>What if Windows SmartScreen appears?</strong></summary>
+
+[Check the SHA-256 digest against the release](docs/guide.en.md#smartscreen). If the hashes differ or your antivirus detects a threat, do not run the file.
+
+If you trust the source and Windows only warns about an unrecognised app, click **More info**, check the filename and choose **Run anyway**.
+
+![SmartScreen warning with the two controls marked](docs/smartscreen-en.png)
+
+*Screenshot: [Christoph Reiter, MSYS2](https://www.msys2.org/docs/installer/), with updated step markers. [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).*
+
+</details>
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/queue-en.png">
@@ -15,22 +33,6 @@
   <a href="docs/queue-en.png"><img src="docs/queue-en.png" width="23%" alt="Video quality and download queue"></a>
   <a href="docs/light-en.png"><img src="docs/light-en.png" width="23%" alt="Light theme"></a>
 </p>
-
-<p align="center">
-  <a href="https://github.com/coven31/RouteDL/releases/latest/download/RouteDL-Setup.exe"><img src="docs/download-en.svg" alt="Download for Windows x64 — RouteDL-Setup.exe"></a>
-  <a href="https://github.com/coven31/RouteDL/releases/latest/download/RouteDL-Portable.zip"><img src="docs/portable.svg" alt="Download the portable build — RouteDL-Portable.zip"></a>
-</p>
-
-<details>
-<summary><strong>First launch.</strong> The builds are unsigned. If SmartScreen warns about an unrecognised app, verify the file before choosing <strong>More info → Run anyway</strong>.</summary>
-
-[Check the SHA-256 digest against the release](docs/guide.en.md#smartscreen). If the hashes differ or your antivirus detects a threat, do not run the file.
-
-![SmartScreen warning with the two controls marked](docs/smartscreen-en.png)
-
-*Screenshot: [Christoph Reiter, MSYS2](https://www.msys2.org/docs/installer/), with updated step markers. [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).*
-
-</details>
 
 - **Video.** Save clips from YouTube, Instagram and Pinterest in up to 4K where available.
 - **Audio.** Keep the original track or save an MP3 or M4A with cover art.
