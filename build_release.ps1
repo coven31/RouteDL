@@ -40,8 +40,13 @@ try {
     foreach ($name in $files) { Copy-Item -LiteralPath (Join-Path $root $name) -Destination $app }
     $docs = Join-Path $app 'docs'
     New-Item -ItemType Directory -Path $docs | Out-Null
-    foreach ($name in 'home-ru', 'light-en', 'queue-ru', 'queue-en', 'gallery-ru', 'gallery-en') {
-        Copy-Item -LiteralPath (Join-Path $root "docs\$name.png") -Destination $docs
+    $docFiles = @('guide.md', 'guide.en.md', 'cli.md', 'cli.en.md', 'build.md', 'build.en.md', 'portable.svg')
+    foreach ($lang in 'ru', 'en') {
+        $docFiles += @("download-$lang.svg", "demo-$lang.gif", "smartscreen-$lang.png",
+                       "home-$lang.png", "light-$lang.png", "queue-$lang.png", "gallery-$lang.png")
+    }
+    foreach ($name in $docFiles) {
+        Copy-Item -LiteralPath (Join-Path $root "docs\$name") -Destination $docs
     }
 
     foreach ($archive in $RouteArchives) {

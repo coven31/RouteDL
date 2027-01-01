@@ -1,100 +1,48 @@
-# <img src="routedl.png" width="32" height="32" alt=""> RouteDL
+# RouteDL
 
-**Русский** · [English](README.en.md) · [Релизы для Windows](https://github.com/coven31/RouteDL/releases) · [Сообщить о проблеме](https://github.com/coven31/RouteDL/issues)
+[![Последний релиз][release]](https://github.com/coven31/RouteDL/releases/latest) [![Windows 10 и 11, x64][windows]](docs/guide.md) [![Лицензия GPL-3.0][license]](LICENSE) [![Скачивания][downloads]](https://github.com/coven31/RouteDL/releases) &nbsp; [English](README.en.md)&nbsp;·&nbsp;**[Скачать](https://github.com/coven31/RouteDL/releases/latest)**
 
-RouteDL загружает видео, аудио и галереи изображений по ссылке. Выберите качество видео или отдельные фотографии и добавьте их в очередь. Программа автоматически выбирает сетевой маршрут и показывает его в окне.
+**Скачивайте видео, аудио и галереи на Windows без VPN.** При блокировке сайта RouteDL автоматически пробует локальный [ByeDPI](https://github.com/hufrea/byedpi). По умолчанию ваш IP не меняется, а сторонние прокси отключены.
 
-**[Скачать для Windows x64](https://github.com/coven31/RouteDL/releases/tag/v1.0)** · [Запустить из исходников](#из-исходников) · [Сборки Windows в GitHub Actions](https://github.com/coven31/RouteDL/actions/workflows/windows.yml?query=branch%3Amain)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/queue-ru.png">
+  <img src="docs/demo-ru.gif" alt="Демо RouteDL на тестовых данных: перетаскиваем ссылку, выбираем 1080p, следим за загрузкой через локальный ByeDPI и открываем папку с готовым видео">
+</picture>
 
-![RouteDL: выбор качества видео и очередь загрузок в тёмной теме](docs/queue-ru.png)
+<p align="center">
+  <a href="docs/home-ru.png"><img src="docs/home-ru.png" width="23%" alt="Стартовый экран"></a>
+  <a href="docs/gallery-ru.png"><img src="docs/gallery-ru.png" width="23%" alt="Выбор фотографий"></a>
+  <a href="docs/queue-ru.png"><img src="docs/queue-ru.png" width="23%" alt="Качество видео и очередь"></a>
+  <a href="docs/light-ru.png"><img src="docs/light-ru.png" width="23%" alt="Светлая тема"></a>
+</p>
 
-## Установка
+<p align="center">
+  <a href="https://github.com/coven31/RouteDL/releases/latest/download/RouteDL-Setup.exe"><img src="docs/download-ru.svg" alt="Скачать для Windows x64 — RouteDL-Setup.exe"></a>
+  <a href="https://github.com/coven31/RouteDL/releases/latest/download/RouteDL-Portable.zip"><img src="docs/portable.svg" alt="Скачать без установки — RouteDL-Portable.zip"></a>
+</p>
 
-**Windows 10 (1809 и новее) или 11, x64.** В обе сборки входят Python, интерфейс Qt, [yt-dlp](https://github.com/yt-dlp/yt-dlp), [gallery-dl](https://codeberg.org/mikf/gallery-dl), FFmpeg и сетевые инструменты.
+<details>
+<summary><strong>Первый запуск.</strong> Сборки не подписаны. Если SmartScreen предупредит о неопознанном приложении, проверьте файл, затем выберите <strong>«Подробнее» → «Выполнить в любом случае»</strong>.</summary>
 
-Выберите один из файлов в [Releases](https://github.com/coven31/RouteDL/releases):
+[Сверьте SHA-256 с релизом](docs/guide.md#smartscreen). Если суммы не совпадают или антивирус сообщает об угрозе, не запускайте файл.
 
-| Файл | Как запустить | Где хранятся данные |
-|---|---|---|
-| [RouteDL-Setup.exe](https://github.com/coven31/RouteDL/releases/latest/download/RouteDL-Setup.exe) | Пройдите установку и откройте RouteDL из меню «Пуск». | `%LOCALAPPDATA%\RouteDL\` |
-| [RouteDL-Portable.zip](https://github.com/coven31/RouteDL/releases/latest/download/RouteDL-Portable.zip) | Распакуйте **весь** архив в папку с правом записи и запустите `RouteDL.exe`. | Рядом с `RouteDL.exe` |
+![Предупреждение SmartScreen и расположение кнопок](docs/smartscreen-ru.png)
 
-Сборки без цифровой подписи. Перед запуском сравните вывод `Get-FileHash .\RouteDL-Setup.exe -Algorithm SHA256` в PowerShell с SHA-256 этого файла в разделе **Assets** на странице релиза. Для ZIP подставьте его имя. Если контрольные суммы расходятся, не запускайте файл.
+*Снимок: [Christoph Reiter, MSYS2](https://www.msys2.org/docs/installer/), перевод и новая нумерация — [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).*
 
-**Обновление.** Закройте RouteDL и запустите новый установщик поверх предыдущей версии. Для portable сначала сделайте резервную копию папки с данными и распакуйте архив в отдельную папку. Если на панели задач остался старый значок Python, открепите его и закрепите `RouteDL.exe` из новой папки.
+</details>
 
-## Первая загрузка
+- **Видео.** Выберите ролик с YouTube, Instagram или Pinterest и доступное качество вплоть до 4K.
+- **Аудио.** Сохраните исходную дорожку или выберите MP3 либо M4A с обложкой.
+- **Галереи.** Отметьте нужные фотографии на миниатюрах или скачайте всю подборку.
 
-1. Перетащите ссылку в окно или нажмите **Ctrl+V**. RouteDL запросит сведения у сайта. Если на кнопке написано **«Проверить ссылку»**, нажмите её и дождитесь результата.
-2. Выберите видео и разрешение, аудио и формат или файлы галереи. Для загрузки целого плейлиста нужна отдельная отметка.
-3. Проверьте папку под ссылкой и нажмите **«Скачать»**. Новые задания выполняются по очереди. **«Пауза»** даёт текущей загрузке завершиться. **«Отмена»** останавливает её и оставляет остальные задания в очереди.
+**Windows 10 (1809+) и 11, x64.** Всё необходимое уже в комплекте. Для запуска без установки распакуйте весь ZIP в отдельную папку и откройте `RouteDL.exe`.
 
-При закрытии окна незавершённые задания сохраняются. После запуска нажмите **«Продолжить восстановленную очередь»**. В контекстном меню задания можно изменить порядок, повторить загрузку или скопировать ссылку.
+[Руководство](docs/guide.md) · [Соединение и данные](docs/guide.md#соединение-и-данные) · [Консоль](docs/cli.md) · [Сборка](docs/build.md) · [Сообщить о проблеме](https://github.com/coven31/RouteDL/issues/new?template=isp_report.md)
 
-![Выбор отдельных изображений в галерее RouteDL](docs/gallery-ru.png)
+[GPL-3.0](LICENSE) · [Сторонние компоненты](THIRD_PARTY.md). Скачивайте только те материалы, которые вы вправе сохранять. Соблюдайте условия сайтов и местные законы.
 
-- **Галереи.** Щелчок или `Пробел` меняет выбор, `Ctrl+A` выбирает всё, `Ctrl+I` меняет выбор на обратный. При изменении списка сайт запрашивается заново. Если элементов больше 1000 или их нельзя однозначно сопоставить с файлами, доступна только вся галерея.
-- **Аудио.** «Исходный формат» сохраняет доступную звуковую дорожку без повторного сжатия, когда это позволяет источник. В MP3 и M4A можно встроить обложку, если она есть на сайте. Конвертация сжатой записи в FLAC или WAV не восстановит потерянные детали.
-- **Окно.** `Ctrl+L` выделяет ссылку, `Ctrl+H` открывает историю, `Ctrl+,` открывает настройки. Язык и тема переключаются в шапке. [Стартовый экран](docs/home-ru.png) · [Светлая тема](docs/light-en.png).
-
-## Соединение и данные
-
-В автоматическом режиме RouteDL сначала проверяет прямое соединение. При сетевой ошибке пробует локальный [ByeDPI](https://github.com/hufrea/byedpi) на `127.0.0.1`. Он действует только для RouteDL, внешний IP остаётся прежним. Программа запоминает удачный обход для сайта и через три часа снова начинает с прямого соединения. Результат зависит от сайта и провайдера.
-
-**Резервные узлы по умолчанию выключены.** При включении в «Диагностике» или через `--nodes` программа может использовать сторонние публичные серверы через Xray. Оператор узла видит адрес назначения, а при HTTP может видеть и содержимое. Используйте этот режим только для общедоступных материалов. Вход в аккаунт и импорт cookies браузера не поддерживаются.
-
-- Папка по умолчанию — `downloads\` в каталоге данных, с подпапками `video`, `audio`, `gallery`. Её можно сменить в окне. Относительный путь в `routedl.json` отсчитывается от каталога данных.
-- Фоновое чтение буфера обмена выключено. В настройках можно включить подстановку ссылки или подстановку с автоматическим запросом к сайту.
-- Очередь и история содержат **полные ссылки**. Сохранение истории отключается в настройках. **«История → Очистить историю»** удаляет записи, сохраняя загрузки и очередь. Журнал маршрутов `report.jsonl` с доменами и временем ведётся отдельно.
-- Миниатюры можно отключить. Их кэш находится в `cache\thumbs\`; временные файлы и планы имён галерей могут оставаться в `%TEMP%\routedl_*`. Перед передачей портативной версии другому человеку возьмите чистый ZIP.
-
-## Консоль
-
-Откройте PowerShell в папке с `RouteDL.exe`. Замените примеры адресов своими ссылками.
-
-```powershell
-$py = '.\runtime\python\python.exe'
-& $py -B -X utf8 routedl_cli.py --help
-& $py -B -X utf8 routedl_cli.py --info 'https://example.org/video.mp4'
-& $py -B -X utf8 routedl_cli.py --quality 720 'https://example.org/video.mp4'
-& $py -B -X utf8 routedl_cli.py --audio best 'https://example.org/video.mp4'
-& $py -B -X utf8 routedl_cli.py --audio mp3 --cover 'https://example.org/video.mp4'
-& $py -B -X utf8 routedl_cli.py --route direct 'https://example.org/image.png'
-```
-
-Без `--playlist` консоль загружает один ролик. Если ссылка ведёт на список без указания ролика, берётся первый элемент. Для всего списка добавьте `--playlist`.
-
-У галерей с выбором файлов передайте `--select 1-3,5 --expect-sig SIG`, заменив `SIG` значением `sig` из **последней** строки `[RouteDL-INFO]` для той же ссылки. [Как проверяется список файлов](https://github.com/coven31/RouteDL/blob/main/design_gallery_integrity.md).
-
-`--refresh` перепроверяет маршрут и план имён галереи. `--no-nodes` отключает резервные узлы для автоматического режима даже при включённой настройке. Для отдельного профиля задайте `ROUTEDL_DATA_DIR`, для папки загрузок — `ROUTEDL_DOWNLOADS`.
-
-## Если загрузка не удалась
-
-Откройте **«Диагностику»**. **«Версии»** покажет версии движков. **«Обновить движки»** загрузит из PyPI свежие yt-dlp, gallery-dl и зависимости, проверит обе команды и переключит их в каталоге данных. Встроенные версии остаются в поставке. **«Тест сети»** обращается к нескольким известным сайтам без загрузки медиа.
-
-Для [сообщения о проблеме](https://github.com/coven31/RouteDL/issues/new?template=isp_report.md) нажмите **«Отчёт»** или выполните `& $py -B -X utf8 routedl_cli.py --report --redact`. Домены и время запуска будут скрыты. Проверьте текст перед отправкой. Не прикладывайте настройки, полные журналы, историю и очередь.
-
-## Из исходников
-
-[Скачайте исходники `main`](https://github.com/coven31/RouteDL/archive/refs/heads/main.zip) и распакуйте их. В Windows запустите `install.bat` из папки проекта, затем откройте `RouteDL.exe`. Понадобится интернет. Скрипт создаёт ярлыки и устанавливает зависимости в папку проекта.
-
-Для установки без ярлыков, запуска тестов и сборки откройте PowerShell в папке проекта:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\setup_env.ps1 -NoShortcuts
-$py = '.\runtime\python\python.exe'
-& $py -B -X utf8 -m unittest discover -s tests -q
-& $py -B -X utf8 tools\smoke_media.py
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build_release.ps1
-& $py -B -X utf8 tools\verify_release.py
-```
-
-Для свежей сборки нужны интернет и [Inno Setup 6](https://jrsoftware.org/isinfo.php). Для одного ZIP достаточно `build_portable.bat` и проверки `tools\verify_release.py --portable-only`. Результаты — в `release\`. Скрипт проверяет SHA-256 архивов и пакетов из `requirements-windows.lock`, собирает чистую среду с Python 3.14 и проверяет загрузки на локальном HTTP-сервере. Существующая среда разработки с Python 3.12 также поддерживается.
-
-Чтобы проверить установку и удаление, добавьте к `tools\verify_release.py` параметр `--inno "путь\к\ISCC.exe"` или `--nsis "путь\к\makensis.exe"`. Из `build\app` будет собран тестовый установщик без ярлыков и регистрации в Windows. Проверка сравнит файлы с ZIP и убедится, что при удалении программы остаются посторонние файлы.
-
-GitHub Actions запускает тесты на Python 3.12 и 3.14. После успешной сборки в `main`, по тегу или при ручном запуске портативная версия и её контрольная сумма доступны в артефактах семь дней.
-
-## Лицензия
-
-[GPL-3.0](LICENSE) · [Сторонние компоненты и их лицензии](THIRD_PARTY.md). Используйте RouteDL только для материалов, которые вы вправе скачивать. Соблюдайте условия сайтов и местные законы, включая правила использования сетевых инструментов.
+[release]: https://img.shields.io/github/v/release/coven31/RouteDL?label=релиз&color=2459dc
+[windows]: https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-2459dc
+[license]: https://img.shields.io/github/license/coven31/RouteDL?label=лицензия&color=705bc3
+[downloads]: https://img.shields.io/github/downloads/coven31/RouteDL/total?label=скачиваний&color=188452

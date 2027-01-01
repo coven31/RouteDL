@@ -91,8 +91,7 @@ def capture(app, dest, extra):
     dest.mkdir(exist_ok=True, parents=True)
     for lang in ("ru", "en"):
         w = window(lang, True)
-        if extra or lang == "ru":
-            shot(w, "home-" + lang)
+        shot(w, "home-" + lang)
         if extra:
             w.resize(640, 420)
             shot(w, "small-" + lang)
@@ -140,8 +139,7 @@ def capture(app, dest, extra):
         Path(gui.data_path("history.jsonl")).unlink(missing_ok=True)
 
         w = window(lang, False)
-        if extra or lang == "en":
-            shot(w, "light-" + lang)
+        shot(w, "light-" + lang)
         names = ["solstice", "fjord", "sunset", "dunes", "glacier", "midnight", "summit", "lagoon",
                  "haze", "sunrise", "alpine", "milky-way"]
         load(w, "https://photos.example.org/north", {
