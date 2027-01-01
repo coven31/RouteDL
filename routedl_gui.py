@@ -1,4 +1,4 @@
-"""RouteDL GUI (S4.4): окно с очередью загрузок поверх консольного ядра routedl_cli.py.
+"""RouteDL: окно с очередью загрузок поверх консольного ядра routedl_cli.py.
 
 Ядро запускается отдельными процессами, окно читает их вывод. Сначала `--info` узнаёт, что реально
 доступно (качества, исходное аудио, плейлист, число файлов галереи), потом ссылка добавляется в очередь.
@@ -10,23 +10,31 @@ import math
 import os
 import re
 import shutil
-import subprocess
 import sys
 import time
 import codecs
 from collections import deque
 
-from PySide6.QtCore import QSize, Qt, QProcess, QProcessEnvironment, QTimer, QUrl
+from PySide6.QtCore import QLocale, QSize, Qt, QProcess, QSignalBlocker, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QPalette, QPixmap, QShortcut, QKeySequence
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
-                               QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
-                               QPlainTextEdit, QProgressBar, QPushButton, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFileDialog, QFrame,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
+                               QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QToolButton,
+                               QVBoxLayout, QWidget)
 
 from routedl_icon import draw_icon
 import routedl_theme as th
 import routedl_i18n as i18n
-from routedl_config import load_cfg, save_cfg, downloads_dir  # 5: конфиг вынесен в отдельный модуль
-from routedl_paths import get_data_dir, data_path  # 11: portable / installed data dirs
+from routedl_art import icon
+from routedl_config import load_cfg, save_cfg, downloads_dir
+from routedl_dialogs import HistoryDialog, SettingsDialog, audio_formats
+from routedl_jobs import FINISHED, MEDIA, PENDING, queue_items, restore_job
+from routedl_paths import get_data_dir, data_path
+from routedl_qprocess import PY_FLAGS, child_process, stop_tree
+from routedl_storage import append_record, load_json, save_json
+from routedl_stream import NOT_FOUND, RATE_LIMIT, is_error_line, progress_fields
+from routedl_widgets import (CheckBox, ChoiceBox, DropArea, FormatSwitch, LinkEdit, PathLabel, media_list,
+                             media_row, plain_tip, set_media_item)
 import routedl_gsel as gs
 import routedl_gname as gn
 import routedl_gthumb as gt
@@ -36,11 +44,12 @@ import routedl_ghead as gh
 import routedl_gact as ga
 from routedl_gthumbmgr import ThumbManager
 from routedl_gtile import GalList
-from routedl_i18n import L, tr, tr_line, tr_title
-from PySide6.QtCore import QLocale
+from routedl_i18n import L, tr, tr_line
+from routedl_gurl import valid_url
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 CLI = os.path.join(BASE, "routedl_cli.py")
+ENGINE = os.path.join(BASE, "routedl_engine.py")
 
 
 class TLabel(QLabel):
@@ -48,19 +57,55 @@ class TLabel(QLabel):
     def __init__(self, text=""):
         super().__init__()
         self.src = ""
+        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setText(text)
 
     def setText(self, text):
         self.src = text
-        super().setText(tr(text))
+        self.retr()
 
     def retr(self):
         super().setText(tr(self.src))
+
+
+class MediaLabel(TLabel):
+    """Длинные названия с сайта не должны сдвигать кнопки за край окна."""
+    external = False
+
+    def __init__(self):
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def setText(self, text):
+        self.external = False
+        super().setText(text)
+
+    def set_media(self, text):
+        self.external = True
+        self.src = text
+        self.retr()
+
+    def retr(self):
+        if self.external:
+            title = self.fontMetrics().elidedText(self.src, Qt.TextElideMode.ElideRight, max(1, self.width()))
+            QLabel.setText(self, title)
+            self.setAccessibleName(self.src)
+            self.setToolTip(plain_tip(self.src) if title != self.src else "")
+        else:
+            self.setAccessibleName("")
+            self.setToolTip("")
+            super().retr()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.external:
+            self.retr()
 
 
 class TButton(QPushButton):
     def __init__(self, text=""):
         super().__init__()
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.src = self.tip = ""
         self.setText(text)
 
@@ -77,7 +122,7 @@ class TButton(QPushButton):
         super().setToolTip(tr(self.tip))
 
 
-class TCheck(QCheckBox):
+class TCheck(CheckBox):
     def __init__(self, text=""):
         super().__init__()
         self.src = self.tip = ""
@@ -94,14 +139,6 @@ class TCheck(QCheckBox):
     def retr(self):
         super().setText(tr(self.src))
         super().setToolTip(tr(self.tip))
-
-
-def hide_console(a):
-    """Дочерние процессы без мигающего окна консоли (CREATE_NO_WINDOW)."""
-    try:
-        a.flags |= 0x08000000
-    except Exception:
-        pass
 
 
 def child_python():
@@ -119,17 +156,15 @@ CODEC_NAMES = {"mp4a": "AAC", "aac": "AAC", "opus": "Opus", "mp3": "MP3", "vorbi
 INFO_PREFIX = "[RouteDL-INFO] "
 EVENT_PREFIX = "[RouteDL-EVENT] "  # 6: структурированный протокол событий
 INFO_PORT_OFFSET = "300"  # запрос сведений живёт на портах +300 от рабочих
-PERCENT_RE = re.compile(r"^\[download\]\s+(\d+(?:\.\d+)?)%")
 ITEM_RE = re.compile(r"^\[download\]\s+Downloading item (\d+) of (\d+)")
 FILE_RE = re.compile(r"^[A-Za-z]:\\")
-MARK = {"wait": "⏳", "run": "▶", "ok": "✔", "fail": "✖", "cancel": "■", "restored": "⏸"}
 HINT_COLOR = th.DARK["warn"]
 OK_COLOR = th.DARK["ok"]
 ERR_COLOR = th.DARK["err"]
 GREEN_BAR = th.progress_qss(th.DARK)
-GAL_TILE_W, GAL_TILE_H = 170, 34  # плитка галереи; число плиток в ряду зависит от ширины окна
-NODES_WARNING = ("Резервные узлы это публичные анонимные серверы.\n\n"
-                 "Через них не передаются логины и cookies, но не вводите там пароли и личные данные.\n\n"
+NODES_WARNING = ("Резервные узлы принадлежат третьим лицам.\n\n"
+                 "Оператор узла видит адрес назначения, а при HTTP может видеть и содержимое. "
+                 "Используйте только общедоступные ссылки.\n\n"
                  "Повторить загрузку через них один раз?")
 
 
@@ -140,10 +175,11 @@ EXPLAIN = [
     (r"members.only|Join this channel", "Видео только для участников канала."),
     (r"Video unavailable|video is unavailable|has been removed|no longer available", "Видео удалено или недоступно."),
     (r"not available in your country|blocked it in your country|geo.restrict", "Видео недоступно в вашем регионе."),
-    (r"HTTP Error 429|Too Many Requests", "Сайт ограничил частоту запросов (429): подождите и повторите."),
+    (NOT_FOUND, "Файл или страница не найдены. Проверьте ссылку."),
+    (RATE_LIMIT, "Сайт ограничил частоту запросов (429): подождите и повторите."),
     (r"requested format is not available", "Выбранное качество недоступно: выберите «Авто»."),
     (r"Premieres in|live event will begin|is upcoming", "Трансляция или премьера ещё не началась."),
-    (r"ffmpeg.{0,40}not found|ffmpeg is not installed", "Не найден ffmpeg: запустите install.bat."),
+    (r"ffmpeg.{0,40}not found|ffmpeg is not installed", "Не найден FFmpeg. Переустановите RouteDL или распакуйте архив заново."),
     (r"Unable to extract|Signature extraction failed|nsig extraction failed|JavaScript runtime",
      "Сайт, вероятно, сменил защиту. Нажмите «Обновить движки» и повторите."),
     (r"Requested image could not be found", "Страница картинки не найдена: файл удалён или gallery-dl не читает разметку сайта. Нажмите «Обновить движки» и повторите."),
@@ -168,19 +204,13 @@ def nearest_bucket(h):
 def fmt_duration(sec):
     try:
         sec = int(sec)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        return ""
+    if sec < 0:
         return ""
     h, rest = divmod(sec, 3600)
     m, s = divmod(rest, 60)
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
-
-
-def valid_url(text):
-    t = (text or "").strip().lower()
-    return t.startswith(("http://", "https://")) and "\n" not in t
-
-
-CFG_PATH = data_path("routedl.json")  # 11: data dir (совместимость)
 
 
 def apply_theme(app, dark=True):
@@ -203,141 +233,21 @@ def make_card():
     return f
 
 
-class SettingsDialog(QDialog):
-    """9.3: окно настроек приложения."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle(tr("Настройки"))
-        self.setMinimumWidth(420)
-        cfg = load_cfg()
-        lay = QFormLayout(self)
-
-        self.folder = QLineEdit(cfg.get("downloads") or downloads_dir())
-        self.folder_btn = QPushButton(tr("Выбрать…"))
-        self.folder_btn.clicked.connect(self._pick_folder)
-        folder_row = QHBoxLayout()
-        folder_row.addWidget(self.folder, 1)
-        folder_row.addWidget(self.folder_btn)
-        lay.addRow(tr("Папка загрузок"), folder_row)
-
-        self.gallery_mode = QComboBox()  # 9.3: мини-галерея: off/s/m/l
-        for val, label in (("off", tr("Выкл")), ("s", tr("мелкие")), ("m", tr("средние")), ("l", tr("макс"))):
-            self.gallery_mode.addItem(label, val)
-        idx = self.gallery_mode.findData(gt.tile_size(cfg))
-        self.gallery_mode.setCurrentIndex(max(idx, 0))
-        lay.addRow(tr("Мини-галерея"), self.gallery_mode)
-
-        self.clipboard = QComboBox()
-        for val, label in (("off", tr("Выключено")), ("insert", tr("Только подставлять ссылку")),
-                           ("full", tr("Подставлять и получать сведения"))):
-            self.clipboard.addItem(label, val)
-        idx = self.clipboard.findData(cfg.get("clipboard", "full"))
-        self.clipboard.setCurrentIndex(max(idx, 0))
-        lay.addRow(tr("Буфер обмена"), self.clipboard)
-
-        self.audio_fmt = QComboBox()
-        for val, label in (("auto", tr("Автоматически")), ("best", tr("Исходный формат")),
-                           ("mp3", "MP3"), ("flac", "FLAC"), ("wav", "WAV"), ("m4a", "M4A"), ("opus", "OPUS")):
-            self.audio_fmt.addItem(label, val)
-        idx = self.audio_fmt.findData(cfg.get("audio_fmt", "auto"))
-        self.audio_fmt.setCurrentIndex(max(idx, 0))
-        lay.addRow(tr("Формат аудио"), self.audio_fmt)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        lay.addRow(buttons)
-
-    def _pick_folder(self):
-        d = QFileDialog.getExistingDirectory(self, tr("Папка загрузок"), self.folder.text())
-        if d:
-            self.folder.setText(d)
-
-    def values(self):
-        return {"downloads": self.folder.text().strip(), "tile_size": self.gallery_mode.currentData(),
-                "clipboard": self.clipboard.currentData(), "audio_fmt": self.audio_fmt.currentData()}
-
-
-class HistoryDialog(QDialog):
-    """9.2: история загрузок из history.jsonl (полные URL и названия, контекстное меню)."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle(tr("История загрузок"))
-        self.setMinimumSize(680, 360)
-        lay = QVBoxLayout(self)
-        self.list = QListWidget()
-        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.list.customContextMenuRequested.connect(self._show_menu)
-        lay.addWidget(self.list)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(self.reject)
-        buttons.accepted.connect(self.accept)
-        lay.addWidget(buttons)
-        self._records = []
-        self._load()
-
-    def _load(self):
-        from collections import deque
-        path = data_path("history.jsonl")
-        dq = deque(maxlen=200)
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        dq.append(json.loads(line))
-                    except ValueError:
-                        continue
-        except OSError:
-            pass
-        self._records = list(reversed(list(dq)))
-        marks = {"ok": "✓", "fail": "✖", "cancel": "■", "wait": "⏳", "run": "▶"}
-        for r in self._records:
-            mark = marks.get(r.get("state"), "?")
-            title = r.get("title") or r.get("url") or "?"
-            sub = r.get("sub") or "video"
-            when = r.get("time") or ""
-            self.list.addItem(f"{mark} {when}  [{sub}]  {title}")
-
-    def _show_menu(self, pos):
-        item = self.list.itemAt(pos)
-        if item is None:
-            return
-        row = self.list.row(item)
-        if not 0 <= row < len(self._records):
-            return
-        rec = self._records[row]
-        menu = QMenu(self)
-        menu.addAction(tr("Скопировать ссылку"), lambda: QGuiApplication.clipboard().setText(rec.get("url", "")))
-        menu.addAction(tr("Открыть папку"), self._open_folder)
-        menu.addAction(tr("Повторить"), lambda: self._retry(rec))
-        menu.exec(self.list.mapToGlobal(pos))
-
-    def _open_folder(self):
-        QDesktopServices.openUrl(QUrl.fromLocalFile(downloads_dir()))
-
-    def _retry(self, rec):
-        """Передать ссылку в главное окно для повторной загрузки."""
-        url = rec.get("url", "")
-        if not url:
-            return
-        win = self.parent()
-        if win is not None and hasattr(win, "url"):
-            win.url.setText(url)
-            win.set_status("Ссылка из истории: нажмите «Проверить ссылку»", HINT_COLOR, hold=True)
-        self.accept()
-
-
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
+        cfg = load_cfg()
+        self.dark = cfg.get("theme") != "light"
+        self.clipboard_mode = cfg.get("clipboard", "off")
+        self.history_enabled = cfg.get("history") is not False
+        self.use_thumbs = gt.enabled(cfg)
+        self.closing = False
+        self.pending_info = False
         self.setWindowTitle("RouteDL")
         self.setWindowIcon(QIcon(QPixmap.fromImage(draw_icon(256))))
         self.resize(*gh.START_SIZE)
+        self.setMinimumSize(640, 380)
+        self.setAcceptDrops(True)
         self.dl = None            # процесс текущей загрузки
         self.cur = None           # задание, которое сейчас качается
         self.run = {}             # состояние текущей загрузки: gallery, total, done, item
@@ -345,9 +255,10 @@ class Window(QMainWindow):
         self.retry_job = None     # задание, которое можно повторить через резервные узлы
         self.info = None          # процесс получения сведений
         self.info_data = None
+        self.info_error = None
         self.info_url = ""        # ссылка, для которой запрошены сведения
         self.info_for = ""        # ссылка запущенного запроса
-        self.info_done_url = ""   # ссылка, по которой запрос завершён (успешно или нет)
+        self.info_done_url = ""   # только для ссылки, по которой есть полные сведения
         self.bufs = {}
         self.decoders = {}
         self.lines = deque(maxlen=3000)  # 4.3: ограничение накопления логов в RAM
@@ -360,21 +271,28 @@ class Window(QMainWindow):
         self.last_clip = ""
         self.saved_q = None       # что записано в queue.json
         self.hold_until = 0.0     # до этого момента важное сообщение статуса не затирается прогрессом
-        self.status_priority = 0  # 12: 0=прогресс, 1=hold, 2=ошибка/итог (не затирать)
+        self.status_color = None
         self.url_err = False      # B2.2: в статусе висит ошибка «ссылка не http(s)»
         self.status_idle = True   # C2: в статусе «Готов к работе»: статус и полоса места не занимают
         self.result_shown = False  # C2: итог последней загрузки на экране, полоса остаётся видимой
         self.bar_in_list = False   # C2: полоса стоит под шапкой галереи (идёт получение списка файлов)
         self.gallery_loading = False  # 3.2: идёт получение полного списка файлов галереи
+        self.saved_gallery = None  # выбор на время запроса недостающих миниатюр
+        self.compact = False
         self._clipboard_insert = False  # 9.4: программная вставка из буфера (не авто-запрашивать сведения)
         self.queue_paused = False  # 9.1: пауза очереди между заданиями
 
         root = QWidget()
-        self.setCentralWidget(root)
+        root.setObjectName("workspace")
+        self.scroll = QScrollArea()
+        self.scroll.setObjectName("workspaceScroll")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setWidget(root)
+        self.setCentralWidget(self.scroll)
         lay = QVBoxLayout(root)
         self.main_lay = lay
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(12)
+        lay.setContentsMargins(24, 20, 24, 16)
+        lay.setSpacing(15)
 
         # шапка (C1, routedl_ghead): знак и имя, бейдж маршрута с popover, тема и язык
         self.route = gh.RouteInfo()
@@ -386,26 +304,64 @@ class Window(QMainWindow):
         self.head.lang_clicked.connect(self.toggle_lang)
         lay.addWidget(self.head)
 
-        # ссылка и главная кнопка (D1: «Проверить ссылку» / «Скачать» / «Скачать N файлов»)
+        self._build_input(lay, cfg)
+        self._build_content(lay, cfg)
+        self._build_activity(lay)
+        self._build_footer(lay, cfg)
+        self._bind_actions()
+        self.load_queue()
+        self.check_env()
+        self.retranslate()
+        self.update_activity()
+        self.on_clipboard()
+        self.url.setFocus()
+
+    def _build_input(self, lay, cfg):
+        self.input_card = make_card()
+        form = QVBoxLayout(self.input_card)
+        form.setContentsMargins(16, 16, 16, 10)
+        form.setSpacing(6)
         urow = QHBoxLayout()
-        urow.setSpacing(8)
-        self.url = QLineEdit()
+        urow.setSpacing(12)
+        self.url = LinkEdit()
+        self.url.paste_requested.connect(self.paste_link)
+        self.url.setObjectName("url")
+        self.url.setAcceptDrops(False)  # перетаскивание обрабатывает всё окно
+        self.url.setMaxLength(gurl.MAX_URL + 1)
+        self.link_action = self.url.addAction(icon("link", th.DARK["text2"]), QLineEdit.ActionPosition.LeadingPosition)
+        self.clear_link = self.url.addAction(icon("close", th.DARK["text2"]), QLineEdit.ActionPosition.TrailingPosition)
+        self.clear_link.triggered.connect(self.url.clear)
+        self.clear_link.setVisible(False)
         self.url.returnPressed.connect(self.add_job)
         self.url.textChanged.connect(self.on_url_changed)
-        self.go = TButton("Скачать")
+        self.go = TButton("Вставить ссылку")
         self.go.setObjectName("primary")
-        self.go.setMinimumHeight(gh.FIELD_H)
-        self.url.setMinimumHeight(gh.FIELD_H)
-        self.go.setToolTip("Скачать. Несколько ссылок встанут в очередь и пойдут по одной")
+        self.go.setMinimumSize(178, gh.FIELD_H + 4)
+        self.go.setIconSize(QSize(25, 19))
+        self.url.setMinimumHeight(gh.FIELD_H + 4)
         self.go.clicked.connect(self.add_job)
         urow.addWidget(self.url, 1)
         urow.addWidget(self.go)
-        lay.addLayout(urow)
+        form.addLayout(urow)
+        folder = QHBoxLayout()
+        folder.setSpacing(8)
+        folder.addSpacing(3)
+        self.folder_icon = QLabel()
+        folder.addWidget(self.folder_icon)
+        self.path_label = PathLabel()
+        self.path_label.set_path(downloads_dir(cfg))
+        folder.addWidget(self.path_label, 1)
+        self.change_folder = TButton("Изменить папку")
+        self.change_folder.setObjectName("change")
+        self.change_folder.setVisible(not os.environ.get("ROUTEDL_DOWNLOADS"))
+        self.change_folder.clicked.connect(self.choose_folder)
+        folder.addWidget(self.change_folder)
+        form.addLayout(folder)
         self.env_note = TLabel()
         self.env_note.setWordWrap(True)
-        self.env_note.setStyleSheet(f"color:{HINT_COLOR};")
         self.env_note.hide()
-        lay.addWidget(self.env_note)
+        form.addWidget(self.env_note)
+        lay.addWidget(self.input_card)
 
         self.retry = TButton("Повторить через резервные узлы…")
         self.retry.clicked.connect(self.retry_with_nodes)
@@ -416,18 +372,25 @@ class Window(QMainWindow):
         self.resume.setVisible(False)
         lay.addWidget(self.resume)
 
-        # карточка содержимого: название, плейлист, тип, качества, аудио
+    def _build_content(self, lay, cfg):
+        """Карточка содержимого: параметры зависят от полученных сведений."""
         self.content_card = make_card()
         cv = QVBoxLayout(self.content_card)
-        cv.setContentsMargins(14, 12, 14, 12)
-        cv.setSpacing(8)
-        self.title_lbl = TLabel("")
+        cv.setContentsMargins(17, 14, 17, 14)
+        cv.setSpacing(11)
+        self.title_lbl = MediaLabel()
         self.title_lbl.setObjectName("title")
         self.title_lbl.setWordWrap(True)
+        self.title_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.meta = MediaLabel()
+        self.meta.setObjectName("secondary")
+        self.meta.setWordWrap(True)
+        self.meta.hide()
         self.gal_head = QHBoxLayout()  # C2: одна строка шапки; сюда же встают счётчик и кнопки выбора галереи
         self.gal_head.setSpacing(8)
         self.gal_head.addWidget(self.title_lbl, 1)
         cv.addLayout(self.gal_head)
+        cv.addWidget(self.meta)
         self.list_slot = QVBoxLayout()  # C2: сюда встаёт полоса, пока идёт получение списка файлов
         self.list_slot.setContentsMargins(0, 0, 0, 0)
         cv.addLayout(self.list_slot)
@@ -436,6 +399,7 @@ class Window(QMainWindow):
         pl = QHBoxLayout(self.pl_row)
         pl.setContentsMargins(0, 0, 0, 0)
         self.pl_label = TLabel("")
+        self.pl_label.setWordWrap(True)
         self.pl_label.setStyleSheet(f"color:{HINT_COLOR};")
         self.pl_check = TCheck("Скачать весь плейлист")
         self.pl_check.toggled.connect(self.update_go)
@@ -447,18 +411,18 @@ class Window(QMainWindow):
         self.type_row = QWidget()
         row = QHBoxLayout(self.type_row)
         row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(TLabel("Скачать как:"))
-        self.type = QComboBox()
-        self.type.addItems(["Видео", "Аудио"])
+        self.type = FormatSwitch()
         self.type.currentIndexChanged.connect(self.on_type_changed)
         row.addWidget(self.type)
-        row.addStretch(1)
-        cv.addWidget(self.type_row)
+        self.gal_head.addWidget(self.type_row)
 
         self.video_panel = QWidget()
         vp = QHBoxLayout(self.video_panel)
         vp.setContentsMargins(0, 0, 0, 0)
-        vp.addWidget(TLabel("Качество:"))
+        vp.setSpacing(6)
+        quality_label = TLabel("Качество:")
+        quality_label.setObjectName("secondary")
+        vp.addWidget(quality_label)
         self.q_group = QButtonGroup(self)
         self.q_group.setExclusive(True)
         self.q_buttons = {}
@@ -470,6 +434,7 @@ class Window(QMainWindow):
             b.setEnabled(False)
             self.q_buttons[val] = b
         for b in self.q_buttons.values():
+            b.setObjectName("quality")
             b.setCheckable(True)
             self.q_group.addButton(b)
             vp.addWidget(b)
@@ -481,20 +446,27 @@ class Window(QMainWindow):
         self.audio_panel = QWidget()
         ap = QVBoxLayout(self.audio_panel)
         ap.setContentsMargins(0, 0, 0, 0)
+        ap.setSpacing(10)
+        audio_info = QHBoxLayout()
         self.audio_src = TLabel("")
+        self.audio_src.setObjectName("secondary")
         self.audio_src.setWordWrap(True)
-        ap.addWidget(self.audio_src)
+        audio_info.addWidget(self.audio_src, 1)
         self.audio_hint = TLabel("")
         self.audio_hint.setWordWrap(True)
-        ap.addWidget(self.audio_hint)
-        self.audio_fmt = QComboBox()  # 9.6: выбор формата аудио
-        for val, label in (("auto", "Автоматически"), ("best", "Исходный формат (без перекодировки)"),
-                           ("mp3", "MP3"), ("flac", "FLAC"), ("wav", "WAV"), ("m4a", "M4A"), ("opus", "OPUS")):
-            self.audio_fmt.addItem(tr(label), val)
+        audio_info.addWidget(self.audio_hint)
+        ap.addLayout(audio_info)
+        self.audio_fmt = ChoiceBox()
+        for val, label in audio_formats():
+            self.audio_fmt.addItem(label, val)
+        self.audio_fmt.setCurrentIndex(max(0, self.audio_fmt.findData(cfg.get("audio_fmt", "auto"))))
         self.audio_fmt.currentIndexChanged.connect(self.update_audio_hint)
-        ap.addWidget(self.audio_fmt)
-        self.cover = TCheck("Встроить обложку (только MP3)")
-        ap.addWidget(self.cover)
+        options = QHBoxLayout()
+        options.setSpacing(15)
+        options.addWidget(self.audio_fmt, 1)
+        self.cover = TCheck("Встроить обложку (MP3, M4A)")
+        options.addWidget(self.cover)
+        ap.addLayout(options)
         cv.addWidget(self.audio_panel)
         self.audio_panel.setVisible(False)
         lay.addWidget(self.content_card)
@@ -513,22 +485,29 @@ class Window(QMainWindow):
         self.gal_none = TButton("Снять выбор")
         self.gal_none.setObjectName("quiet")
         self.gal_none.clicked.connect(self.gal_select_none)
-        self.gal_size = QComboBox()  # B2.1: размер плиток; виден только при включённых миниатюрах
+        self.gal_size = ChoiceBox()
         for k in _gg.TILE_SIZES:
             self.gal_size.addItem("", k)
         self.gal_size.setVisible(False)
         for w_ in (self.gal_count, self.gal_all, self.gal_none):
             w_.setVisible(False)  # видны только при выборе файлов (refresh_gal)
-        self.gal_head.addWidget(self.gal_count)
-        self.gal_head.addWidget(self.gal_size)
-        self.gal_head.addWidget(self.gal_all)
-        self.gal_head.addWidget(self.gal_none)
+        self.gal_controls = (self.gal_count, self.gal_size, self.gal_all, self.gal_none)
+        for control in self.gal_controls:
+            self.gal_head.addWidget(control)
+        self.gal_second_line = QHBoxLayout()
+        self.gal_second_line.setSpacing(6)
+        gv.addLayout(self.gal_second_line)
+        self.gal_warning = TLabel("")
+        self.gal_warning.setWordWrap(True)
+        self.gal_warning.hide()
+        gv.addWidget(self.gal_warning)
         self.gal_list = GalList()  # плитки рисует TileDelegate, сетка следует за шириной окна (routedl_gtile)
         self.gal_list.setMinimumHeight(140)
+        self.gal_list.setCursor(Qt.CursorShape.PointingHandCursor)
         self.gal_list.itemClicked.connect(self.on_gal_click)
         gv.addWidget(self.gal_list, 1)
         self.gal_size_relabel()
-        self.gal_size.setCurrentIndex(max(0, self.gal_size.findData(gt.tile_size(load_cfg()))))
+        self.gal_size.setCurrentIndex(max(0, self.gal_size.findData(gt.tile_size(cfg))))
         self.gal_list.set_tile_size(self.gal_size.currentData())
         self.gal_size.currentIndexChanged.connect(self.on_gal_size)
         self.gal_list.thumbs_toggled.connect(self.gal_size.setVisible)
@@ -539,30 +518,44 @@ class Window(QMainWindow):
         cv.addWidget(self.gal_card, 1)
         self.gal_card.setVisible(False)
 
-        # область активности (C2): очередь и ход загрузки в одной карточке; в простое карточка скрыта целиком
+    def _build_activity(self, lay):
+        """Очередь и ход загрузки. Кнопка возобновления доступна и между заданиями."""
         self.activity_card = make_card()
         av = QVBoxLayout(self.activity_card)
-        av.setContentsMargins(14, 10, 14, 10)
+        av.setContentsMargins(16, 12, 16, 13)
         av.setSpacing(8)
         self.q_box = QWidget()
         qv = QVBoxLayout(self.q_box)
         qv.setContentsMargins(0, 0, 0, 0)
         qv.setSpacing(6)
         qhead = QHBoxLayout()
+        qhead.setSpacing(6)
         qtitle = TLabel("Очередь")
         qtitle.setObjectName("title")
+        self.job_count = QLabel()
+        self.job_count.setObjectName("counter")
+        self.pause_btn = TButton("Пауза")
+        self.pause_btn.setObjectName("quiet")
+        self.pause_btn.setToolTip("Приостановить очередь: текущая загрузка завершится, следующая не запустится")
+        self.pause_btn.clicked.connect(self.toggle_pause)
+        self.pause_btn.hide()
         self.rm_btn = TButton("Убрать выбранное")
         self.rm_btn.setObjectName("quiet")
         self.rm_btn.setToolTip("Ожидающее убирается из очереди, текущая загрузка отменяется")
         self.rm_btn.clicked.connect(self.remove_selected)
         self.clear_btn = TButton("Очистить завершённые")
         self.clear_btn.setObjectName("quiet")
+        self.clear_btn.setToolTip("Очистить завершённые")
         self.clear_btn.clicked.connect(self.clear_done)
-        qhead.addWidget(qtitle, 1)
+        qhead.addWidget(qtitle)
+        qhead.addWidget(self.job_count, 0, Qt.AlignmentFlag.AlignVCenter)
+        qhead.addStretch(1)
+        qhead.addWidget(self.pause_btn)
         qhead.addWidget(self.rm_btn)
         qhead.addWidget(self.clear_btn)
         qv.addLayout(qhead)
-        self.qlist = QListWidget()  # высоту задаёт refresh_list по числу заданий (до трёх строк)
+        self.qlist = media_list()
+        self.qlist.currentRowChanged.connect(lambda row: self.rm_btn.setEnabled(row >= 0))
         self.qlist.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)  # 9.9
         self.qlist.customContextMenuRequested.connect(self.show_queue_menu)  # 9.9
         qv.addWidget(self.qlist)
@@ -576,84 +569,102 @@ class Window(QMainWindow):
         pv.setSpacing(6)
         self.status = TLabel("Готов к работе")
         self.status.setWordWrap(True)
-        pv.addWidget(self.status)
+        status_row = QHBoxLayout()
+        status_row.addWidget(self.status, 1)
+        pv.addLayout(status_row)
         self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(8)
         self.bar.setRange(0, 100)
         self.bar.setValue(0)
         self.bar.setVisible(False)
         self.cancel = TButton("Отмена")
+        self.cancel.setObjectName("danger")
         self.cancel.setToolTip("Отменить текущую загрузку (очередь продолжится)")
         self.cancel.clicked.connect(self.stop)
         self.cancel.setEnabled(False)
-        self.pause_btn = TButton("⏸ Пауза")  # 9.1: пауза очереди между заданиями
-        self.pause_btn.setToolTip("Приостановить очередь: текущая загрузка завершится, следующая не запустится")
-        self.pause_btn.clicked.connect(self.toggle_pause)
-        self.pause_btn.setVisible(False)
+        status_row.addWidget(self.cancel)
         self.bar_row = QHBoxLayout()
         self.bar_row.addWidget(self.bar, 1)
-        self.bar_row.addWidget(self.pause_btn)
-        self.bar_row.addWidget(self.cancel)
         pv.addLayout(self.bar_row)
-        self.open_btn = QToolButton()
-        self.open_btn.setText("Открыть папку")
-        self.open_btn.setPopupMode(QToolButton.MenuButtonPopup)
-        self.open_btn.clicked.connect(self.open_folder)
-        menu = QMenu(self.open_btn)
-        self.folder_act = menu.addAction("Изменить папку загрузок…", self.choose_folder)
-        self.open_btn.setMenu(menu)
         av.addWidget(self.prog_card)
         self.prog_card.setVisible(False)
         lay.addWidget(self.activity_card)
         self.activity_card.setVisible(False)
 
+    def _build_footer(self, lay, cfg):
+        space = QWidget()
+        rest = QVBoxLayout(space)
+        rest.setContentsMargins(0, 0, 0, 0)
+        self.empty = DropArea()
+        rest.addWidget(self.empty)
+        lay.addWidget(space, 1)
+        self.spacer_idx = lay.indexOf(space)
+
+        self.open_btn = QToolButton()
+        self.open_btn.setText("Открыть папку")
+        self.open_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_btn.setPopupMode(QToolButton.MenuButtonPopup)
+        self.open_btn.clicked.connect(self.open_folder)
+        menu = QMenu(self.open_btn)
+        self.folder_act = menu.addAction("Изменить папку загрузок…", self.choose_folder)
+        self.folder_act.setEnabled(not os.environ.get("ROUTEDL_DOWNLOADS"))
+        self.open_btn.setMenu(menu)
+
         # диагностика: свёрнута по умолчанию, раскрывается сама при сбое
-        self.diag_btn = TButton("▸ Диагностика")
-        self.diag_btn.setObjectName("quiet")
+        self.diag_btn = TButton("Диагностика")
         self.diag_btn.setCheckable(True)
         self.diag_btn.toggled.connect(self.toggle_diag)
         drow0 = QHBoxLayout()
+        drow0.setSpacing(4)
         drow0.addWidget(self.diag_btn)
-        self.settings_btn = TButton("⚙ Настройки")  # 9.3
+        self.settings_btn = TButton("Настройки")
         self.settings_btn.clicked.connect(self.show_settings)
-        drow0.addWidget(self.settings_btn)
-        self.hist_btn = TButton("📜 История")  # 9.2
+        self.hist_btn = TButton("История")
         self.hist_btn.clicked.connect(self.show_history)
         drow0.addWidget(self.hist_btn)
+        drow0.addWidget(self.settings_btn)
+        for btn in (self.diag_btn, self.settings_btn, self.hist_btn):
+            btn.setObjectName("toolbar")
+            btn.setIconSize(QSize(24, 18))
         drow0.addStretch(1)
         drow0.addWidget(self.open_btn)  # C2: «Открыть папку» всегда под рукой, в простое полоса скрыта
         lay.addLayout(drow0)
-        self.diag_box = QWidget()
+        self.diag_box = make_card()
         dv = QVBoxLayout(self.diag_box)
-        dv.setContentsMargins(0, 0, 0, 0)
+        dv.setContentsMargins(14, 12, 14, 14)
         dv.setSpacing(8)
         drow = QHBoxLayout()
         self.rep_btn = TButton("Отчёт")
-        self.rep_btn.setToolTip("Скопировать анонимный отчёт о последних запусках (для issue)")
+        self.rep_btn.setToolTip("Скопировать отчёт без названий сайтов и времени запуска")
         self.rep_btn.clicked.connect(self.copy_report)
         self.upd = None
         self.upd_btn = TButton("Обновить движки")
-        self.upd_btn.setToolTip("Обновить yt-dlp и gallery-dl: сайты ломают их раз в 1-3 недели")
+        self.upd_btn.setToolTip("Проверить и установить новые версии yt-dlp и gallery-dl")
         self.upd_btn.clicked.connect(self.update_engines)
         self.st = None
         self.st_btn = TButton("Тест сети")
         self.st_btn.setToolTip("Проверить, какие сайты открываются напрямую и где помогает обход. Результат копируется в буфер")
         self.st_btn.clicked.connect(self.run_selftest)
-        self.nodes = TCheck("Резервные узлы (по умолчанию выключено)")
-        self.nodes.setToolTip("Публичные анонимные узлы. Нужны, только если сайт отказывает по IP или стране.")
+        self.nodes = TCheck("Резервные узлы")
+        self.nodes.setChecked(cfg.get("nodes") is True)
+        self.nodes.setToolTip("Публичные серверы видят адрес сайта. Включайте только для общедоступных материалов.")
         drow.addWidget(self.rep_btn)
         drow.addWidget(self.upd_btn)
         drow.addWidget(self.st_btn)
         self.versions_btn = TButton("Версии")  # 10: показать версии движков
         self.versions_btn.clicked.connect(self.show_versions)
+        for action in (self.rep_btn, self.upd_btn, self.st_btn, self.versions_btn):
+            action.setObjectName("diagnostic")
         drow.addWidget(self.versions_btn)
-        drow.addSpacing(12)
-        drow.addWidget(self.nodes)
         drow.addStretch(1)
+        drow.addWidget(self.nodes)
         dv.addLayout(drow)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(3000)
-        self.log.setMinimumHeight(130)
+        self.log.setMinimumHeight(92)
         mono = QFont()
         mono.setFamilies(list(th.MONO_FONTS))
         mono.setStyleHint(QFont.Monospace)
@@ -661,10 +672,9 @@ class Window(QMainWindow):
         dv.addWidget(self.log, 1)
         lay.addWidget(self.diag_box)
         self.diag_idx = lay.indexOf(self.diag_box)
-        lay.addStretch(1)
-        self.spacer_idx = lay.count() - 1
         self.toggle_diag(False)
 
+    def _bind_actions(self):
         self.info_timer = QTimer(self)
         self.info_timer.setSingleShot(True)
         self.info_timer.timeout.connect(self.fetch_info)
@@ -672,22 +682,48 @@ class Window(QMainWindow):
         self.update_audio_hint()
         self.clip = QGuiApplication.clipboard()
         self.clip.dataChanged.connect(self.on_clipboard)
-        self.on_clipboard()
-        self.check_env()
-        # 9.11: горячие клавиши для галереи
-        QShortcut(QKeySequence("Ctrl+A"), self, activated=self.gal_select_all)
+        QShortcut(QKeySequence("Ctrl+L"), self, activated=self.focus_link)
+        QShortcut(QKeySequence("Ctrl+V"), self, activated=self.paste_link)
+        QShortcut(QKeySequence("Ctrl+H"), self, activated=self.show_history)
+        QShortcut(QKeySequence("Ctrl+,"), self, activated=self.show_settings)
+        QShortcut(QKeySequence("Ctrl+A"), self.gal_list, activated=self.gal_select_all,
+                  context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence("Ctrl+I"), self, activated=self.gal_invert)
-
-        self.load_queue()
-        self.update_activity()
-        self.dark = load_cfg().get("theme") != "light"
-        self.retranslate()
+        QShortcut(QKeySequence("Delete"), self.qlist, activated=self.remove_selected,
+                  context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
 
     # ---------- карточки ----------
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = self.width() < 826
+        if compact == self.compact:
+            return
+        self.compact = compact
+        margins = (14, 12, 14, 12) if compact else (24, 20, 24, 16)
+        self.main_lay.setContentsMargins(*margins)
+        self.update_spacing()
+        self.rm_btn.setText("Убрать" if compact else "Убрать выбранное")
+        self.clear_btn.setText("Очистить" if compact else "Очистить завершённые")
+        self.gal_list.setMinimumHeight(122 if compact else 140)
+        # На узком экране не сжимаем заголовок галереи до колонки из нескольких слов.
+        source, target = self.gal_head, self.gal_second_line
+        if not compact:
+            source, target = target, source
+        for control in self.gal_controls:
+            source.removeWidget(control)
+            target.addWidget(control, int(compact and control is self.gal_count))
+            control.setVisible(self.gallery and self.gsel is not None and self.gsel.selectable
+                               and (control is not self.gal_size or self.gal_list.thumbs_on))
+
     def toggle_diag(self, on):
-        self.diag_btn.setText(f"{'▾' if on else '▸'} Диагностика")
         self.diag_box.setVisible(on)
         self.update_stretch()
+        if on:
+            QTimer.singleShot(0, self.scroll_to_diagnostics)
+
+    def scroll_to_diagnostics(self):
+        if not self.closing and self.diag_btn.isChecked():
+            self.scroll.ensureWidgetVisible(self.diag_box, 0, 12)
 
     def update_stretch(self):
         """C2: вес растяжки у карточки с галереей, пустая растяжка внизу не отнимает у неё высоту."""
@@ -700,6 +736,13 @@ class Window(QMainWindow):
         self.main_lay.setStretch(self.main_lay.indexOf(self.content_card), c)
         self.main_lay.setStretch(self.diag_idx, d)
         self.main_lay.setStretch(self.spacer_idx, s)
+        self.empty.parentWidget().setVisible(bool(s))
+        self.empty.setVisible(bool(s) and not self.jobs and self.content_card.isHidden())
+        self.update_spacing()
+
+    def update_spacing(self):
+        # При трёх заданиях и выборе аудио оставляем нижние кнопки в пределах 720 px.
+        self.main_lay.setSpacing(10 if self.compact else 12 if self.jobs else 15)
 
     def update_activity(self):
         """C2: область активности занимает место, только если есть задания, загрузка или сообщение статуса."""
@@ -709,7 +752,9 @@ class Window(QMainWindow):
         self.q_box.setVisible(st["queue"])
         self.prog_card.setVisible(st["strip"])
         self.activity_card.setVisible(st["visible"])
+        self.cancel.setVisible(self.dl is not None)
         self.bar.setVisible(self.bar_in_list or self.dl is not None or self.result_shown)
+        self.update_stretch()
 
     def place_bar(self, in_list):
         """C2: одна полоса: под шапкой галереи, пока идёт получение списка, иначе в полосе загрузки."""
@@ -723,39 +768,44 @@ class Window(QMainWindow):
             self.bar_in_list = False
 
     # ---------- оформление ----------
-    def set_status(self, text, color=None, hold=False):
+    def set_status(self, text, color=None, hold=False, *, progress=False):
         now = time.monotonic()
-        if color is not None and color in (ERR_COLOR, OK_COLOR):
-            self.status_priority = 2  # 12: ошибки и итоги не затираются прогрессом
-            self.hold_until = 0
-        elif hold:
-            self.hold_until = now + 4
-            self.status_priority = max(getattr(self, "status_priority", 0), 1)
-        elif getattr(self, "status_priority", 0) >= 2:
+        if progress and (now < self.hold_until or self.cancelled):
             return
-        elif now < self.hold_until:
-            return
-        else:
-            self.status_priority = 0
+        self.hold_until = now + 4 if hold else 0
         self.url_err = False
         self.status_idle = text == "Готов к работе"
         self.status.setText(text)
-        self.update_activity()
-        self.status.setStyleSheet(f"color:{color};" if color else "")
+        role = {OK_COLOR: "ok", ERR_COLOR: "err", HINT_COLOR: "warn"}.get(color)
+        if role != self.status_color:
+            self.status_color = role
+            self.status.setStyleSheet(f"color:{color};" if color else "")
+        if not progress or self.prog_card.isHidden():
+            self.update_activity()
 
     def append(self, line):
-        self.log.appendPlainText(tr_line(line))
+        self.log.appendPlainText(gurl.redact_links(tr_line(line)))
 
     def update_go(self, *_):
-        if self.gallery_loading:
-            self.go.setEnabled(False)
-            self.go.setText("Получаю список файлов…")
-            return
-        blocked = not self.pl_row.isHidden() and not self.pl_check.isChecked()
-        self.go.setEnabled(not blocked)
         url = self.url.text().strip()
-        if valid_url(url) and url != self.info_done_url:
+        ready = bool(url) and url == self.info_done_url and valid_url(url)
+        checking = self.info is not None and self.info_for == url and not ready
+        self.clear_link.setVisible(bool(self.url.text()))
+        blocked = ready and not self.pl_row.isHidden() and not self.pl_check.isChecked()
+        self.go.setEnabled(not blocked and not checking and not self.gallery_loading)
+        symbol = "download"
+        if not url:
+            self.go.setText("Вставить ссылку")
+            symbol = "paste"
+        elif self.gallery_loading:
+            self.go.setText("Получаю список файлов…")
+            symbol = "refresh"
+        elif checking:
+            self.go.setText("Проверяю…")
+            symbol = "refresh"
+        elif not ready:
             self.go.setText("Проверить ссылку")
+            symbol = "search"
         elif self.gallery and self.gsel is not None:
             self.go.setText(self.gsel.button_text())
             self.go.setEnabled(self.gsel.button_enabled())
@@ -763,13 +813,16 @@ class Window(QMainWindow):
             self.go.setText(f"Скачать {self.total} файлов")
         else:
             self.go.setText("Скачать")
-        self.content_card.setVisible(valid_url(url))
-        if getattr(self, "gal_card", None) is not None:
-            self.refresh_gal()
+        self.go.setIcon(icon(symbol, "#FFFFFF"))
+        self.go.setToolTip("Скачать. Несколько ссылок встанут в очередь и пойдут по одной"
+                           if ready else self.go.src)
+        self.content_card.setVisible(ready or checking or self.gallery_loading or self.bar_in_list)
+        self.refresh_gal()
 
     # ---------- полоса прогресса ----------
     def bar_plain(self):
-        self.bar.setStyleSheet("")
+        if self.bar.styleSheet():
+            self.bar.setStyleSheet("")
         self.bar.setFormat("%p%")
         self.bar.setRange(0, 100)
 
@@ -781,7 +834,8 @@ class Window(QMainWindow):
 
     def bar_overall(self, i, n, frac):
         """Общий прогресс плейлиста: трек i из n, внутри трека доля frac."""
-        self.bar.setStyleSheet(GREEN_BAR)
+        if self.bar.styleSheet() != GREEN_BAR:
+            self.bar.setStyleSheet(GREEN_BAR)
         self.bar.setFormat(L(f"трек {i} из {n}", f"track {i} of {n}"))
         self.bar.setRange(0, 1000)
         self.bar.setValue(int(((i - 1) + max(0.0, min(frac, 1.0))) / max(n, 1) * 1000))
@@ -830,89 +884,79 @@ class Window(QMainWindow):
             index = self.current_job_index()
         if not (0 <= index < self.qlist.count() and index < len(self.jobs)):
             return
-        j = self.jobs[index]
-        t = f'{MARK[j["state"]]} {tr_title(j["title"])}'
-        if j["state"] == "run":
+        job = self.jobs[index]
+        progress = ""
+        if job["state"] == "run":
             if self.run.get("item"):
-                t += L("  ·  трек {} из {}", "  ·  track {} of {}").format(*self.run["item"])
+                progress = L("Трек {} из {}", "Track {} of {}").format(*self.run["item"])
             elif self.run.get("gallery") and self.run.get("total"):
-                t += L(f'  ·  файлов {self.run["done"]} из {self.run["total"]}',
-                       f'  ·  files {self.run["done"]} of {self.run["total"]}')
+                progress = L("Файлов: {} из {}", "Files: {} of {}").format(self.run["done"], self.run["total"])
             elif self.run.get("pct") is not None:
-                t += f'  ·  {self.run["pct"]:.0f}%'
-        item = self.qlist.item(index)
-        if item is not None:
-            item.setText(t)
+                progress = f'{self.run["pct"]:.1f}%'
+        set_media_item(self.qlist.item(index), media_row(job, progress))
 
     def refresh_list(self):
-        row = self.qlist.currentRow()
-        self.qlist.clear()
-        for j in self.jobs:
-            t = f'{MARK[j["state"]]} {tr_title(j["title"])}'
-            if j["state"] == "run":
-                if self.run.get("item"):
-                    t += L("  ·  трек {} из {}", "  ·  track {} of {}").format(*self.run["item"])
-                elif self.run.get("gallery") and self.run.get("total"):
-                    t += L(f'  ·  файлов {self.run["done"]} из {self.run["total"]}',
-                           f'  ·  files {self.run["done"]} of {self.run["total"]}')
-                elif self.run.get("pct") is not None:
-                    t += f"  ·  {self.run['pct']:.0f}%"
-            self.qlist.addItem(t)
-        if 0 <= row < len(self.jobs):
-            self.qlist.setCurrentRow(row)
+        count = len(self.jobs)
+        while self.qlist.count() > count:
+            self.qlist.takeItem(self.qlist.count() - 1)
+        for i in range(count):
+            if i == self.qlist.count():
+                self.qlist.addItem(QListWidgetItem())
+            self.update_job_row(i)
         rh = self.qlist.sizeHintForRow(0) if self.jobs else 0
-        self.qlist.setFixedHeight(ga.queue_height(len(self.jobs), rh if rh > 0 else 24, 2 * self.qlist.frameWidth() + 12))
+        self.qlist.setFixedHeight(ga.queue_height(count, rh if rh > 0 else 50, 2 * self.qlist.frameWidth()))
+        self.job_count.setText(str(count))
+        self.resume.setVisible(any(j["state"] == "restored" for j in self.jobs))
+        self.rm_btn.setEnabled(self.qlist.currentRow() >= 0)
+        self.clear_btn.setEnabled(any(j["state"] in FINISHED for j in self.jobs))
+        if self.retry_job is not None and self.retry_job not in self.jobs:
+            self.retry.hide()
+            self.retry_job = None
+        if not count:
+            self.queue_paused = False
+            if self.result_shown or self.status.src.startswith("Восстановлена очередь:"):
+                self.result_shown = False
+                self.set_status("Готов к работе")
+            self.retry.hide()
+            self.retry_job = None
         self.update_activity()
         self.save_queue()
-        self.update_pause_btn()  # 9.1: обновить кнопку паузы
+        self.update_pause_btn()
 
     def save_queue(self):
         """Ожидающие и идущее задания пишутся в queue.json: после сбоя или закрытия очередь не теряется."""
-        keys = ("url", "args", "title", "sub", "gallery", "total")
-        items = [{k: j[k] for k in keys} for j in self.jobs if j["state"] in ("wait", "run", "restored")]
+        items = queue_items(self.jobs)
         if items == self.saved_q:
             return
-        try:
-            with open(QUEUE + ".tmp", "w", encoding="utf-8") as f:
-                json.dump(items, f, ensure_ascii=False, indent=1)
-            os.replace(QUEUE + ".tmp", QUEUE)
-        except OSError as e:
-            self.append(f"Не удалось сохранить очередь: {e}")
+        if not save_json(QUEUE, items):
+            self.append(f"Не удалось сохранить очередь: {QUEUE}")
+            self.set_status("Не удалось сохранить очередь на диск", ERR_COLOR, hold=True)
             return
         self.saved_q = items
 
     def load_queue(self):
-        try:
-            with open(QUEUE, encoding="utf-8") as f:
-                data = json.load(f)
-        except (OSError, ValueError):
-            return
-        if not isinstance(data, list):
-            return
-        for d in data:
-            try:  # 12: повреждённая запись не прерывает загрузку остальных
-                if not (isinstance(d, dict) and isinstance(d.get("args"), list) and len(d["args"]) >= 3):
-                    continue
-                d["args"][1] = CLI  # папка программы могла измениться
-                self.jobs.append({"url": str(d.get("url") or ""), "args": [str(x) for x in d["args"]],
-                                  "title": str(d.get("title") or d.get("url") or ""),
-                                  "sub": str(d.get("sub") or "video"), "gallery": bool(d.get("gallery")),
-                                  "total": int(d.get("total") or 0), "state": "restored"})
-            except (TypeError, ValueError):
-                continue
+        data = load_json(QUEUE, [])
+        self.jobs = [job for record in data if (job := restore_job(record, CLI)) is not None]
+        self.saved_q = queue_items(self.jobs)
+        if len(data) != len(self.jobs):
+            self.append("Пропущены некорректные записи очереди")
         if self.jobs:
             self.refresh_list()
-            self.resume.setVisible(True)
             self.set_status(f"Восстановлена очередь: заданий {len(self.jobs)}. Продолжить или убрать лишнее.",
                             HINT_COLOR, hold=True)
 
     def resume_queue(self, *_):
+        self.queue_paused = False
         self.resume.setVisible(False)
         for j in self.jobs:
             if j["state"] == "restored":
                 j["state"] = "wait"
         self.refresh_list()
         self.pump()
+
+    def node_args(self):
+        # Выбор фиксируется при добавлении, в том числе при последующем восстановлении.
+        return ["--nodes" if self.nodes.isChecked() else "--no-nodes"]
 
     def build_job(self):
         url = self.url.text().strip()
@@ -923,12 +967,14 @@ class Window(QMainWindow):
         if not os.path.exists(CLI):
             self.set_status(f"Не найден {CLI}", ERR_COLOR)
             return None
-        args = ["-u", CLI, url]
+        args = ["-u", CLI, url, *self.node_args()]
+        if self.info_done_url == url and (self.info_data or {}).get("tool") in ("yt", "gallery"):
+            args += ["--tool", self.info_data["tool"]]
         audio = not self.gallery and self.type.currentIndex() == 1
         if audio:
             fmt, _ = self.audio_choice()
             args += ["--audio", fmt]
-            if self.cover.isChecked() and fmt == "mp3":
+            if self.cover.isChecked() and fmt in ("mp3", "m4a"):
                 args.append("--cover")
         elif not self.gallery:
             q = self.selected_quality()
@@ -944,11 +990,10 @@ class Window(QMainWindow):
         playlist = not self.pl_row.isHidden() and self.pl_check.isChecked()
         if playlist:
             args.append("--playlist")
-        if self.nodes.isChecked():
-            args.append("--nodes")
-        title = (self.info_data or {}).get("title") or url
+        title = str((self.info_data or {}).get("title") or gurl.display_url(url))
+        title = " ".join(gurl.redact_links(title).split())[:300] or gurl.display_url(url)[:300]
         if self.gallery:
-            title = "Галерея" + (f" ({gs.files_word(total)})" if total else "") + ": " + url.split("//", 1)[-1][:60]
+            title = "Галерея" + (f" ({gs.files_word(total)})" if total else "") + ": " + gurl.display_url(url)[:80]
         if playlist:
             title += " (плейлист, " + ("аудио)" if audio else "видео)")
         elif audio:
@@ -961,27 +1006,31 @@ class Window(QMainWindow):
         if not self.go.isEnabled():
             return
         url = self.fix_url()
+        if not url:
+            self.paste_link()
+            return
         if valid_url(url) and url != self.info_done_url:
-            self.want_add = True  # клик не теряется: задание добавится, когда придут сведения
-            self.set_status("Получаю сведения о ссылке…", HINT_COLOR, hold=True)
+            # «Проверить ссылку» не должно запускать загрузку до выбора параметров.
             self.info_timer.start(0)
             return
         job = self.build_job()
         if job is None:
             return
         dup = next((k for k, j in enumerate(self.jobs)
-                    if j["args"] == job["args"] and j["state"] in ("wait", "run")), None)
+                    if j["args"] == job["args"] and j["state"] in PENDING), None)
         if dup is not None:
             self.qlist.setCurrentRow(dup)
             self.set_status("Эта ссылка с такими же настройками уже в очереди (строка выделена)", HINT_COLOR, hold=True)
             return
         self.jobs.append(job)
         self.refresh_list()
+        self.qlist.scrollToBottom()
+        self.url.selectAll()
         self.pump()
 
     def pump(self):
         """Запускает следующее ожидающее задание, если ничего не качается."""
-        if self.dl is not None or self.queue_paused or self.upd is not None:  # 9.1/10: пауза или обновление блокируют запуск
+        if self.closing or self.dl is not None or self.queue_paused or self.upd is not None or self.st is not None:
             self.update_pause_btn()
             return
         job = next((j for j in self.jobs if j["state"] == "wait"), None)
@@ -997,15 +1046,23 @@ class Window(QMainWindow):
 
     def update_pause_btn(self):
         """Обновляет видимость и текст кнопки паузы (9.1)."""
-        has_jobs = any(j["state"] in ("wait", "run", "restored") for j in self.jobs)
+        has_jobs = any(j["state"] in ("wait", "run") for j in self.jobs)
+        if not has_jobs:
+            self.queue_paused = False
         self.pause_btn.setVisible(has_jobs)
-        self.pause_btn.setText("▶ Продолжить" if self.queue_paused else "⏸ Пауза")
+        self.pause_btn.setText("Продолжить" if self.queue_paused else "Пауза")
+        self.pause_btn.setIcon(icon("play" if self.queue_paused else "pause", th.tokens(self.dark)["text2"]))
+        self.pause_btn.setToolTip("Продолжить очередь" if self.queue_paused else
+                                  "Приостановить очередь: текущая загрузка завершится, следующая не запустится")
 
     def launch(self, job):
         self.cur = job
         self.thumbs.pause()
         job["state"] = "run"
-        self.resume.setVisible(False)
+        self.result_shown = False
+        self.place_bar(False)
+        self.retry.hide()
+        self.retry_job = None
         self.last_sub = job["sub"]
         self.lines = deque(maxlen=3000)  # 4.3: ограничение накопления логов в RAM
         self.cancelled = False
@@ -1023,27 +1080,22 @@ class Window(QMainWindow):
         self.cancel.setEnabled(True)
         self.dl = self.make_proc(job["args"])
         self.refresh_list()
+        self.scroll.ensureWidgetVisible(self.prog_card, 0, 16)
         self.append("> routedl_cli.py " + " ".join(job["args"][2:]))
-        self.dl.start(PY, job["args"])
+        self.dl.start(PY, PY_FLAGS + job["args"])
 
     def stop(self):
-        if self.dl is not None:
+        if self.dl is not None and not self.cancelled:
             self.cancelled = True
+            self.cancel.setEnabled(False)
             self.set_status("Отмена…")
             self.kill_tree(self.dl)
 
     def remove_selected(self, *_):
-        row = self.qlist.currentRow()
-        if not 0 <= row < len(self.jobs):
-            return
-        if self.jobs[row]["state"] == "run":
-            self.stop()
-            return
-        del self.jobs[row]
-        self.refresh_list()
+        self.remove_job_row(self.qlist.currentRow())
 
     def clear_done(self, *_):
-        self.jobs = [j for j in self.jobs if j["state"] in ("wait", "run")]
+        self.jobs = [j for j in self.jobs if j["state"] in PENDING]
         self.refresh_list()
 
     # ---------- 9.9: контекстное меню очереди ----------
@@ -1056,16 +1108,17 @@ class Window(QMainWindow):
         menu = QMenu(self)
         if j["state"] in ("fail", "cancel", "ok"):
             menu.addAction(tr("Повторить"), lambda: self.retry_job_row(row))
-        menu.addAction(tr("Открыть папку"), self.open_folder)
+        menu.addAction(tr("Открыть папку"), lambda: self.open_folder(sub=j["sub"]))
         menu.addAction(tr("Скопировать ссылку"), lambda: QGuiApplication.clipboard().setText(j["url"]))
         menu.addSeparator()
-        if row > 0:
+        if row > 0 and j["state"] != "run" and self.jobs[row - 1]["state"] != "run":
             menu.addAction(tr("Переместить вверх"), lambda: self.move_job(row, -1))
-        if row < len(self.jobs) - 1:
+        if row < len(self.jobs) - 1 and j["state"] != "run" and self.jobs[row + 1]["state"] != "run":
             menu.addAction(tr("Переместить вниз"), lambda: self.move_job(row, 1))
         menu.addSeparator()
         menu.addAction(tr("Удалить из очереди"), lambda: self.remove_job_row(row))
-        menu.exec(self.qlist.mapToGlobal(pos))
+        menu.exec(self.qlist.viewport().mapToGlobal(pos))
+        menu.deleteLater()
 
     def retry_job_row(self, row):
         """9.9: повторить задание заново (state -> wait)."""
@@ -1104,7 +1157,8 @@ class Window(QMainWindow):
         if j is None:
             return
         if QMessageBox.question(self, tr("Резервные узлы"), tr(NODES_WARNING)) == QMessageBox.StandardButton.Yes:
-            nj = dict(j, args=j["args"] + ["--nodes"], state="wait", title=j["title"] + " (через узлы)")
+            args = [x for x in j["args"] if x not in ("--nodes", "--no-nodes")] + ["--nodes"]
+            nj = dict(j, args=args, state="wait", title=j["title"] + " (через узлы)")
             self.retry.setVisible(False)
             self.retry_job = None
             self.jobs.append(nj)
@@ -1112,17 +1166,67 @@ class Window(QMainWindow):
             self.pump()
 
     # ---------- буфер обмена и ссылка ----------
+    def focus_link(self):
+        self.url.setFocus()
+        self.url.selectAll()
+
+    def accept_link(self, text):
+        url = gurl.normalize_url(text)
+        if not valid_url(url):
+            return False
+        self.url.setText(url)
+        self.focus_link()
+        if not self.info and self.info_done_url != url:
+            self.info_timer.start(0)
+        return True
+
+    def paste_link(self):
+        if not self.accept_link(self.clip.text()):
+            self.set_status("В буфере обмена нет подходящей ссылки", HINT_COLOR, hold=True)
+            self.url_err = True
+            self.focus_link()
+
+    @staticmethod
+    def dropped_link(mime):
+        if mime.hasUrls():
+            urls = mime.urls()
+            if len(urls) != 1 or urls[0].isLocalFile():
+                return ""
+            return urls[0].toString(QUrl.ComponentFormattingOption.FullyEncoded)
+        return gurl.normalize_url(mime.text())
+
+    def dragEnterEvent(self, event):
+        if valid_url(self.dropped_link(event.mimeData())):
+            self.empty.highlight(True)
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        self.empty.highlight(False)
+        event.accept()
+
+    def dropEvent(self, event):
+        self.empty.highlight(False)
+        if self.accept_link(self.dropped_link(event.mimeData())):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
     def on_clipboard(self):
-        mode = load_cfg().get("clipboard", "full")  # 9.4: off | insert | full
-        if mode == "off":
+        mode = self.clipboard_mode
+        if self.closing or mode not in ("insert", "full"):
             return
         text = (self.clip.text() or "").strip()
         if not valid_url(text):
             return
         cur = self.url.text().strip()
-        if not cur or cur == self.last_clip:
-            self._clipboard_insert = (mode == "insert")  # insert: только подставить, без авто-сведений
+        if cur and cur != self.last_clip:
+            return
+        self._clipboard_insert = mode == "insert"
+        try:
             self.url.setText(text)
+        finally:
             self._clipboard_insert = False
         self.last_clip = text
 
@@ -1136,26 +1240,42 @@ class Window(QMainWindow):
         return cur
 
     def on_url_changed(self, _text):
-        if self._clipboard_insert:  # 9.4: вставка из буфера в режиме «insert» — не авто-запрашивать сведения
-            self.update_go()
-            return
-        self.want_add = False
-        if self.url_err and valid_url(gurl.normalize_url(_text)):
-            self.url_err = False
-            self.hold_until = 0.0
+        self.info_timer.stop()
+        self.pending_info = False
+        url = _text.strip()
+        if self.saved_gallery and url != self.saved_gallery[0]:
+            self.saved_gallery = None
+        if url != self.last_clip:
+            self.last_clip = ""
+        if self.url_err or (self.result_shown and self.dl is None):
             self.set_status("Готов к работе")
-        self.info_timer.start(800)
-        self.update_go()
+        if (self.info_for or self.info_url or self.gallery_loading or self.result_shown) and url != self.info_for:
+            self.invalidate_info()
+        else:
+            self.update_go()
+        if not self._clipboard_insert and valid_url(gurl.normalize_url(url)) and url != self.info_url:
+            self.info_timer.start(650)
 
     # ---------- сведения о ссылке ----------
+    def invalidate_info(self):
+        # Сначала отвязываем процесс: сигналы после kill не должны затронуть новое поле.
+        stale, self.info = self.info, None
+        self.info_url = self.info_for = self.info_done_url = ""
+        self.reset_info()
+        self.kill_tree(stale)
+
     def reset_info(self):
         self.info_data = None
+        self.info_error = None
+        self.gallery_loading = False
         self.gallery = False
         self.total = 0
         self.gsel = None
         self.thumbs.stop()
         self.gal_list.clear()
         self.title_lbl.setText("")
+        self.meta.setText("")
+        self.meta.hide()
         self.pl_row.setVisible(False)
         self.pl_check.setChecked(False)
         for val, b in self.q_buttons.items():
@@ -1176,61 +1296,79 @@ class Window(QMainWindow):
         self.update_go()
 
     def set_type_enabled(self, video, audio):
-        model = self.type.model()
-        model.item(0).setEnabled(video)
-        model.item(1).setEnabled(audio)
+        self.type.group.button(0).setEnabled(video)
+        self.type.group.button(1).setEnabled(audio)
 
     def fetch_info(self):
+        if self.closing:
+            return
         url = self.fix_url()
+        self.info_timer.stop()
         if not valid_url(url):
-            stale, self.info = self.info, None
-            self.kill_tree(stale)
-            self.info_url = self.info_done_url = ""
-            self.reset_info()
+            self.invalidate_info()
             return
         if url == self.info_url:
             return
-        stale, self.info = self.info, None
-        self.kill_tree(stale)
+        if self.upd is not None:
+            self.pending_info = True
+            return
+        self.invalidate_info()
         self.info_url = self.info_for = url
-        self.info_done_url = ""
-        self.gallery_loading = False
-        self.reset_info()
         self.title_lbl.setText("Получаю информацию о ссылке…")
-        args = ["-u", CLI, url, "--info"]
-        if gt.enabled(load_cfg()):
+        self.type_row.hide()
+        self.video_panel.hide()
+        self.audio_panel.hide()
+        args = ["-u", CLI, url, "--info", *self.node_args()]
+        if self.use_thumbs:
             args.append("--with-thumbs")
-        if self.nodes.isChecked():
-            args.append("--nodes")
         self.info = self.make_proc(args, info=True)
-        self.info.start(PY, args)
+        self.update_go()
+        self.info.start(PY, PY_FLAGS + args)
 
     def apply_info(self, d):
+        if (self.info_for != self.url.text().strip() or not isinstance(d, dict)
+                or d.get("tool") not in ("yt", "gallery")):
+            return
         if d.get("tool") == "gallery" and d.get("complete") is False:
             # Промежуточное сообщение: галерея ещё считается, ждём полных сведений.
             self.info_data = d
             self.gallery_loading = True
             self.title_lbl.setText("Галерея изображений: считаю файлы…")
-            self.go.setEnabled(False)
-            self.go.setText("Получаю список файлов…")
+            self.update_go()
             return
+        if d.get("tool") == "gallery":
+            model = gs.GallerySel.from_info(d)
+            if self.saved_gallery and self.saved_gallery[0] == self.info_for:
+                _, _, previous = self.saved_gallery
+                if model.selectable and model.sig == previous.sig and model.total == previous.total:
+                    model.clear()
+                    for index in previous.selected():
+                        model.toggle(index)
+                elif model.selectable:
+                    model.clear()
+                    self.set_status("Галерея изменилась: выберите файлы заново", HINT_COLOR, hold=True)
+        else:
+            if (not all(isinstance(d.get(key) or {}, dict) for key in ("audio", "playlist"))
+                    or not isinstance(d.get("heights") or [], list)
+                    or not isinstance((d.get("audio") or {}).get("codec") or "", str)):
+                return
+        self.saved_gallery = None
         self.gallery_loading = False
         self.info_data = d
         self.info_done_url = self.info_for  # сведения получены: не ждём завершения процесса
+        if self.url_err:
+            self.set_status("Готов к работе")
         if d.get("tool") != "yt":
             self.gallery = True
-            self.total = int(d.get("count") or 0)
-            try:
-                self.gsel = gs.GallerySel.from_info(d)
-            except ValueError:
-                self.gsel = None
+            self.gsel = model
+            self.total = model.total
+            warning = gs.name_warning(d.get("warnings"))
+            self.gal_warning.setText(warning)
+            self.gal_warning.setVisible(bool(warning))
             self.fill_gal()
-            tl = d.get("thumbs")
-            if (gt.enabled(load_cfg()) and isinstance(tl, list) and self.gsel is not None and self.gsel.selectable
-                    and len(tl) == len(self.gsel.items)):
-                self.thumbs.start(self.info_for, tl)
+            self.start_thumbnails()
             self.title_lbl.setText(ga.gallery_title(self.total) if self.total
-                                   else "Галерея изображений: считаю файлы…")
+                                   else "Галерея изображений (число файлов узнать не удалось)")
             self.type_row.setVisible(False)
             self.video_panel.setVisible(False)
             self.audio_panel.setVisible(False)
@@ -1241,8 +1379,12 @@ class Window(QMainWindow):
         self.type_row.setVisible(True)
         self.video_panel.setVisible(self.type.currentIndex() == 0)
         self.audio_panel.setVisible(self.type.currentIndex() == 1)
-        parts = [d.get("title") or "", d.get("uploader") or "", fmt_duration(d.get("duration"))]
-        self.title_lbl.setText(" · ".join(p for p in parts if p))
+        title = str(d.get("title") or gurl.display_url(self.info_for))
+        self.title_lbl.set_media(" ".join(gurl.redact_links(title).split())[:300])
+        uploader = " ".join(gurl.redact_links(str(d.get("uploader") or "")).split())[:160]
+        parts = [uploader, fmt_duration(d.get("duration"))]
+        self.meta.set_media("  ·  ".join(p for p in parts if p))
+        self.meta.setVisible(bool(self.meta.src))
 
         pl = d.get("playlist")
         if pl:
@@ -1252,7 +1394,7 @@ class Window(QMainWindow):
             self.update_go()
             return
 
-        heights = d.get("heights") or []
+        heights = [h for h in d.get("heights") or [] if type(h) is int and 0 < h <= 100000]
         available = {nearest_bucket(h) for h in heights}
         for val, b in self.q_buttons.items():
             if val:
@@ -1266,17 +1408,21 @@ class Window(QMainWindow):
             self.q_buttons[pick].setChecked(True)
         audio = d.get("audio")
         if audio:
-            codec = CODEC_NAMES.get(audio.get("codec") or "", (audio.get("codec") or "?").upper())
-            if (audio.get("codec") or "").startswith("pcm"):
+            source = audio.get("codec") or ""
+            codec = CODEC_NAMES.get(source, source.upper()) if source else str(audio.get("ext") or "?").upper()
+            if source.startswith("pcm"):
                 codec = "WAV"
-            kbps = f" {audio['abr']} кбит/с" if audio.get("abr") else ""
-            lossless = codec in ("FLAC", "ALAC", "WAV")
-            self.audio_src.setText(f"Источник: {codec}{kbps}, {'без потерь' if lossless else 'сжатый (с потерями)'}")
-        if not heights:
-            if audio:
-                self.type_forced = True
-                self.type.setCurrentIndex(1)
-                self.set_type_enabled(False, True)
+            abr = audio.get("abr")
+            kbps = f" {abr} кбит/с" if type(abr) is int and 0 < abr <= 10 ** 6 else ""
+            desc = f"Источник: {codec[:20]}{kbps}"
+            if source:
+                desc += ", без потерь" if codec in ("FLAC", "ALAC", "WAV") else ", сжатый (с потерями)"
+            self.audio_src.setText(desc)
+        self.audio_src.setVisible(bool(audio))
+        if not heights and audio and not d.get("has_video"):
+            self.type_forced = True
+            self.type.setCurrentIndex(1)
+            self.set_type_enabled(False, True)
             self.video_panel.setVisible(False)
             self.audio_panel.setVisible(True)
         self.update_audio_hint()
@@ -1288,7 +1434,10 @@ class Window(QMainWindow):
         if selected != "auto":
             labels = {"best": "исходный формат", "mp3": "MP3", "flac": "FLAC", "wav": "WAV", "m4a": "M4A", "opus": "OPUS"}
             return selected, labels.get(selected, selected.upper())
-        codec = ((self.info_data or {}).get("audio") or {}).get("codec") or ""
+        audio = (self.info_data or {}).get("audio") or {}
+        codec = audio.get("codec") or ""
+        if audio and not codec:
+            return "best", "исходный формат"
         if codec == "alac":
             return "flac", "FLAC (без потерь)"
         if codec == "flac":
@@ -1300,7 +1449,7 @@ class Window(QMainWindow):
     def update_audio_hint(self, *_):
         fmt, label = self.audio_choice()
         self.audio_hint.setText("Сохранится как: " + label)
-        self.cover.setEnabled(fmt == "mp3")
+        self.cover.setEnabled(fmt in ("mp3", "m4a"))
 
     def current_audio_fmt(self):
         """Целевой формат аудио из args текущего задания (12: не всегда MP3)."""
@@ -1325,6 +1474,17 @@ class Window(QMainWindow):
         return None
 
     # ---------- выбор файлов галереи (R3a) ----------
+    def start_thumbnails(self):
+        urls = (self.info_data or {}).get("thumbs")
+        if (not self.use_thumbs or not self.gsel or not self.gsel.selectable or not isinstance(urls, list)
+                or len(urls) != self.gsel.total or not any(urls)
+                or not all(url is None or valid_url(url) for url in urls)):
+            return False
+        self.thumbs.start(self.info_for, urls)
+        if self.dl is not None or self.upd is not None:
+            self.thumbs.pause()
+        return True
+
     def fill_gal(self):
         """Плитки по списку из --info (модель self.gsel); без выбора (режим «вся галерея») список пуст."""
         self.gal_list.clear()
@@ -1337,14 +1497,14 @@ class Window(QMainWindow):
         self.refresh_gal()
 
     def gal_relabel(self):
-        """Подписи плиток: имя файла из адреса, в подсказке имя и полный адрес (сетевых запросов нет)."""
+        """Не показываем в подсказках параметры ссылки."""
         m = self.gsel
         if m is not None and m.selectable:
             names = gn.display_names(m.items, L("Изображение {}", "Image {}"))
             for i in range(min(self.gal_list.count(), len(names))):
                 it = self.gal_list.item(i)
                 it.setText(names[i])
-                it.setToolTip(names[i] + "\n" + m.items[i])
+                it.setToolTip(plain_tip(names[i] + "\n" + gurl.display_url(m.items[i])))
         self.gal_style_items()
 
     def _style_tile(self, i):
@@ -1391,12 +1551,12 @@ class Window(QMainWindow):
         hint = m.hint()
         self.gal_hint.setText(hint)
         self.gal_hint.setStyleSheet(f"color:{HINT_COLOR};")
+        self.gal_warning.setStyleSheet(f"color:{HINT_COLOR};")
         self.gal_hint.setVisible(bool(hint))
         self.update_stretch()
 
     def gal_changed(self):
         self.gal_style_items()
-        self.refresh_gal()
         self.update_go()
 
     def on_gal_click(self, item):
@@ -1404,12 +1564,6 @@ class Window(QMainWindow):
             row = self.gal_list.row(item)
             self.gsel.toggle(row)
             self._style_tile(row)  # 4.1: только одна плитка, не вся галерея
-            m = self.gsel
-            if m is not None and m.selectable:
-                self.gal_count.setText(m.counter_text())
-                hint = m.hint()
-                self.gal_hint.setText(hint)
-                self.gal_hint.setVisible(bool(hint))
             self.update_go()
 
     def gal_select_all(self, *_):
@@ -1444,21 +1598,8 @@ class Window(QMainWindow):
 
     # ---------- процессы ----------
     def make_proc(self, args, info=False):
-        p = QProcess(self)
-        env = QProcessEnvironment.systemEnvironment()
-        env.insert("PYTHONIOENCODING", "utf-8")
-        env.insert("PYTHONUTF8", "1")
-        env.insert("PYTHONUNBUFFERED", "1")
-        env.insert("PATH", os.path.join(BASE, "bin") + os.pathsep + env.value("PATH"))
-        if info:
-            env.insert("ROUTEDL_PORT_OFFSET", INFO_PORT_OFFSET)
-        p.setProcessEnvironment(env)
-        p.setProcessChannelMode(QProcess.MergedChannels)
-        p.setWorkingDirectory(BASE)
-        modifier = getattr(p, "setCreateProcessArgumentsModifier", None)
-        if os.name == "nt" and modifier:
-            modifier(hide_console)
-        self.bufs[p] = ""
+        p = child_process(self, info_offset=INFO_PORT_OFFSET if info else None)
+        self.bufs[p] = []
         self.decoders[p] = codecs.getincrementaldecoder("utf-8")(errors="replace")
         p.readyReadStandardOutput.connect(lambda pr=p: self.on_output(pr))
         p.finished.connect(lambda code, _st, pr=p: self.on_finished(pr, code))
@@ -1467,29 +1608,28 @@ class Window(QMainWindow):
         return p
 
     def kill_tree(self, p):
-        """Убивает процесс вместе с дочерними (yt-dlp, ciadpi, xray)."""
-        if p is None or p.state() == QProcess.NotRunning:
-            return
-        pid = int(p.processId())
-        if os.name == "nt" and pid:
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        else:
-            p.kill()
+        stop_tree(p)
 
     # ---------- вывод ядра ----------
     def on_output(self, p):
         kind = "dl" if p is self.dl else "info" if p is self.info else None
-        if kind is None:
+        if kind is None or self.closing:
             p.readAllStandardOutput()
             return
         decoder = self.decoders.get(p)
         raw = bytes(p.readAllStandardOutput())
         data = decoder.decode(raw, final=False) if decoder else raw.decode("utf-8", errors="replace")
-        buf = self.bufs.get(p, "") + data.replace("\r\n", "\n").replace("\r", "\n")
-        *done, self.bufs[p] = buf.split("\n")
-        for line in done:
+        # Большие JSON галерей приходят частями. Склеивать их нужно только один раз.
+        parts = data.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        tail = self.bufs[p]
+        for line in parts[:-1]:
+            if tail:
+                tail.append(line)
+                line = "".join(tail)
+                tail.clear()
             self.handle_line(kind, line)
+        if parts[-1]:
+            tail.append(parts[-1])
 
     def handle_line(self, kind, line):
         if not line.strip():
@@ -1498,14 +1638,14 @@ class Window(QMainWindow):
             if kind == "info":
                 try:
                     self.apply_info(json.loads(line[len(INFO_PREFIX):]))
-                except ValueError:
+                except (ValueError, RecursionError):
                     pass
             return
         if line.startswith(EVENT_PREFIX):  # 6: структурированные события от CLI
             if kind == "dl":
                 try:
                     self.on_dl_event(json.loads(line[len(EVENT_PREFIX):]))
-                except ValueError:
+                except (ValueError, RecursionError):
                     pass
             return
         pg = gs.parse_progress(line)
@@ -1513,11 +1653,19 @@ class Window(QMainWindow):
             if kind == "info":
                 self.on_list_progress(*pg)
             return
+        if kind == "info" and is_error_line(line):
+            self.info_error = explain(line[:4096]) or self.info_error
         if kind == "dl":
-            self.lines.append(line)
+            # Совместимость с CLI без структурированного прогресса.
+            fields = progress_fields(line)
+            if fields:
+                self.on_dl_event({"type": "progress", **fields})
+                return
             rs = gs.parse_result(line)
             if rs is not None:
                 self.run["result"] = rs  # итог по файлам от ядра
+                return
+            self.lines.append(line[:4096])
         if kind == "dl" and self.route.feed(line):
             self.head.set_route(self.route)
         r = self.run
@@ -1527,7 +1675,7 @@ class Window(QMainWindow):
                 if r["done"] > self.bar.maximum():
                     self.bar.setMaximum(r["done"])
                 self.bar.setValue(r["done"])
-            self.set_status(f"Файлов: {r['done']}" + (f" из {r['total']}" if r["total"] else ""))
+            self.set_status(f"Файлов: {r['done']}" + (f" из {r['total']}" if r["total"] else ""), progress=True)
             self.update_job_row()  # 4.2: только текущая строка
         if kind == "dl":
             im = ITEM_RE.match(line)
@@ -1539,83 +1687,85 @@ class Window(QMainWindow):
             if line.startswith("[ExtractAudio] Destination"):
                 fmt = self.current_audio_fmt()
                 label = {"best": "исходный формат"}.get(fmt, fmt.upper())
-                self.set_status(f"Конвертация в {label}: у длинных записей занимает несколько минут…")
+                self.set_status(f"Конвертация в {label}: у длинных записей занимает несколько минут…", progress=True)
             elif line.startswith("[Merger]"):
-                self.set_status("Склейка видео и звука…")
+                self.set_status("Склейка видео и звука…", progress=True)
             elif "30-секундный фрагмент" in line:
                 self.set_status("Внимание: сайт отдаёт только 30-секундный фрагмент (трек платный или закрытый)",
                                 HINT_COLOR, hold=True)
-        pm = PERCENT_RE.match(line) if kind == "dl" else None
-        if pm:
-            pct = float(pm.group(1))
-            item = r.get("item")
-            r["pct"] = pct
-            if not item:
-                self.update_job_row()  # 4.2: только текущая строка
-            if item:
-                self.bar_overall(item[0], item[1], pct / 100)
-            else:
-                if self.bar.maximum() == 0:
-                    self.bar.setRange(0, 100)
-                self.bar.setValue(int(pct))
-            prefix = L(f"Трек {item[0]} из {item[1]} · ", f"Track {item[0]} of {item[1]} · ") if item else ""
-            self.set_status(prefix + line[len("[download]"):].strip())
-            return  # строки прогресса не засоряют лог
-        self.append(line)
+        self.append(line[:4096])
 
     def on_dl_event(self, ev):
-        """6/9.8: структурированные события загрузки от CLI (progress со скоростью, completed)."""
-        etype = ev.get("type")
-        if etype == "progress":
-            pct = ev.get("percent")
-            speed = ev.get("speed")
-            eta = ev.get("eta")
-            if pct is not None:
-                self.run["pct"] = pct
-                if self.bar.maximum() == 0:
-                    self.bar.setRange(0, 100)
-                self.bar.setValue(int(pct))
-                # 9.8: показать скорость и оставшееся время структурно
-                parts = [f"{pct:.1f}%"]
-                if speed:
-                    parts.append(speed)
-                if eta:
-                    parts.append(L("осталось {}", "remaining {}").format(eta))
-                self.set_status(" · ".join(parts))
-                self.update_job_row()
-        elif etype == "completed":
-            # Итог синхронизируется в on_finished по коду возврата; здесь ничего не нужно
-            pass
+        """Одно обновление полосы для CLI обоих поколений, с общим прогрессом плейлиста."""
+        if not isinstance(ev, dict) or ev.get("type") != "progress" or self.cancelled:
+            return
+        pct = ev.get("percent")
+        if type(pct) not in (int, float) or not 0 <= pct <= 100:
+            return
+        self.run["pct"] = pct
+        item = self.run.get("item")
+        parts = []
+        if item:
+            self.bar_overall(*item, pct / 100)
+            parts.append(L("Трек {} из {}", "Track {} of {}").format(*item))
+        else:
+            self.bar.setRange(0, 100)
+            self.bar.setValue(int(pct))
+        parts.append(f"{pct:.1f}%")
+        for key in ("total", "speed"):
+            if ev.get(key):
+                parts.append(str(ev[key]))
+        if ev.get("eta"):
+            parts.append(L("осталось {}", "remaining {}").format(ev["eta"]))
+        self.set_status("  ·  ".join(parts), progress=True)
+        self.update_job_row()
 
     def on_error(self, p, err):
-        if err == QProcess.FailedToStart and (p is self.dl or p is self.info):
-            self.append(f"Не удалось запустить {PY}: {p.errorString()}")
+        if err == QProcess.FailedToStart:
+            if p is self.dl or p is self.info:
+                self.append(f"Не удалось запустить {PY}: {p.errorString()}")
             self.on_finished(p, 1)  # при FailedToStart сигнал finished не приходит: сбрасываем состояние сами
+            p.deleteLater()
 
     def on_finished(self, p, code):
         kind = "dl" if p is self.dl else "info" if p is self.info else None
+        if isinstance(p, QProcess) and p.bytesAvailable():
+            self.on_output(p)
         decoder = self.decoders.pop(p, None)
-        rest = self.bufs.pop(p, "")
+        rest = "".join(self.bufs.pop(p, []))
         if decoder is not None:
             rest += decoder.decode(b"", final=True)
-        if kind is None:
+        if kind is None or self.closing:
             return
         if rest.strip():
             self.handle_line(kind, rest)
         if kind == "info":
             self.info = None
             self.gallery_loading = False
-            self.info_done_url = self.info_for
-            self.update_go()
-            self.bar_idle()
-            QTimer.singleShot(0, self.after_info)
-            if self.info_data is None:
-                self.info_url = ""
-                self.title_lbl.setText("")
+            if self.info_for != self.url.text().strip():
+                return
+            if self.info_done_url != self.info_for or not self.info_data:
+                if self.saved_gallery and self.saved_gallery[0] == self.info_for:
+                    self.apply_info(self.saved_gallery[1])
+                    self.set_status("Не удалось получить миниатюры. Выбор файлов сохранён.", HINT_COLOR, hold=True)
+                    return
+                reason = self.info_error
+                self.invalidate_info()
+                message = {2: "Эта ссылка не поддерживается",
+                           3: "Нет интернета или не работает сеть: проверьте подключение"}.get(
+                               code, reason or "Не удалось получить сведения. Проверьте ссылку и повторите.")
                 if self.dl is None:
-                    self.set_status("Не удалось получить сведения: будут настройки по умолчанию", HINT_COLOR)
-            elif self.gallery and not self.total:
-                self.title_lbl.setText("Галерея изображений (число файлов узнать не удалось)")
+                    self.set_status(message, ERR_COLOR)
+                    self.url_err = True
+                else:
+                    self.title_lbl.setText(message)
+                    self.type_row.hide()
+                    self.video_panel.hide()
+                    self.audio_panel.hide()
+                    self.content_card.show()
+                    self.update_stretch()
+            else:
+                self.update_go()
             return
         text = "\n".join(self.lines)
         job, self.cur, self.dl = self.cur, None, None
@@ -1644,19 +1794,24 @@ class Window(QMainWindow):
                 self.set_status("Галерея изменилась во время загрузки: проверьте файлы. " + gs.result_text(res), HINT_COLOR)
             else:
                 self.set_status("Галерея изменилась: обновите сведения и повторите", HINT_COLOR)
-            self.info_url = self.info_done_url = ""  # список устарел: сведения запрашиваются заново
-            self.info_timer.start(0)
+            if job and self.url.text().strip() == job["url"]:
+                self.invalidate_info()
+                self.info_timer.start(0)
         else:
             state = "fail"
             self.finish_bar(False)
             self.diag_btn.setChecked(True)  # причина видна в логе
-            if "резервные узлы выключены" in text:
+            if code == 7 and self.run.get("gallery") and self.run.get("result"):
+                self.set_status("Галерея загружена частично. " + gs.result_text(self.run["result"]), HINT_COLOR)
+            elif "резервные узлы выключены" in text:
                 self.set_status("Сайт отказал по IP или стране. Можно попробовать резервные узлы.", HINT_COLOR)
                 self.retry_job = job
-                self.retry.setText("Повторить через резервные узлы: " + (job["title"][:50] if job else ""))
+                self.retry.setToolTip(plain_tip(gurl.redact_links(job["title"])) if job else "")
                 self.retry.setVisible(True)
             elif code == 5:
                 self.set_status("Не хватает места на диске: освободите место и повторите", ERR_COLOR)
+            elif code == 4 and "папка загрузок недоступна" in text:
+                self.set_status("Папка загрузок недоступна. Выберите другую папку.", ERR_COLOR)
             elif code == 3:
                 self.set_status("Нет интернета или не работает сеть: проверьте подключение", ERR_COLOR)
             elif code == 2 and "ни один движок" in text:
@@ -1675,227 +1830,214 @@ class Window(QMainWindow):
         self.pump()
 
     def save_history(self, job, state):
-        """9.2: append полных данных загрузки в history.jsonl (URL, название, состояние)."""
+        if not self.history_enabled:
+            return
         path = data_path("history.jsonl")
         rec = {"time": time.strftime("%Y-%m-%d %H:%M"), "url": job.get("url", ""),
                "title": job.get("title", ""), "sub": job.get("sub", "video"), "state": state}
-        try:
-            with open(path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        except OSError:
-            pass
+        if not append_record(path, rec):
+            self.append("Не удалось записать историю загрузок")
 
     # ---------- папка, отчёт, окружение ----------
     def choose_folder(self):
+        if os.environ.get("ROUTEDL_DOWNLOADS"):
+            return
         d = QFileDialog.getExistingDirectory(self, tr("Папка загрузок"), downloads_dir())
         if not d:
             return
-        path = os.path.join(BASE, "routedl.json")
-        try:
-            with open(path, encoding="utf-8") as f:
-                cfg = json.load(f)
-        except (OSError, ValueError):
-            cfg = {}
-        if not isinstance(cfg, dict):
-            cfg = {}
-        cfg["downloads"] = os.path.normpath(d)
-        save_cfg(downloads=cfg["downloads"])
-        self.set_status("Папка загрузок: " + cfg["downloads"])
+        if self.store_settings(downloads=os.path.normpath(d)):
+            self.path_label.set_path(downloads_dir())
+
+    def store_settings(self, **values):
+        if save_cfg(**values):
+            return True
+        self.set_status("Не удалось сохранить настройки. Проверьте права на запись.", ERR_COLOR, hold=True)
+        return False
 
     def show_settings(self, *_):
-        """9.3: открыть окно настроек и применить изменения."""
         dlg = SettingsDialog(self)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
+        try:
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            vals = dlg.values()
+        finally:
+            dlg.deleteLater()
+        if not self.store_settings(**vals):
             return
-        vals = dlg.values()
-        old_tile = gt.tile_size(load_cfg())
-        save_cfg(**vals)
-        if vals.get("audio_fmt"):
-            idx = self.audio_fmt.findData(vals["audio_fmt"])
-            if idx >= 0:
-                self.audio_fmt.setCurrentIndex(idx)
+        self.clipboard_mode = vals["clipboard"]
+        self.history_enabled = vals["history"]
+        self.last_clip = ""
+        self.path_label.set_path(downloads_dir())
+        self.audio_fmt.setCurrentIndex(max(0, self.audio_fmt.findData(vals["audio_fmt"])))
         self.update_audio_hint()
-        # 9.3: при изменении режима мини-галереи перезапросить сведения
-        new_tile = gt.tile_size(load_cfg())
-        if new_tile != old_tile:
-            self.gal_size.setCurrentIndex(max(0, self.gal_size.findData(new_tile if new_tile != "off" else "s")))
-            self.gal_list.set_tile_size(new_tile if new_tile != "off" else "s")
-            if self.info_done_url:
-                self.info_url = ""  # принудительно перезапросить сведения
-                self.fetch_info()
-        self.set_status("Настройки сохранены", OK_COLOR)
+        old_thumbs, self.use_thumbs = self.use_thumbs, gt.enabled(vals)
+        with QSignalBlocker(self.gal_size):
+            self.gal_size.setCurrentIndex(max(0, self.gal_size.findData(vals["tile_size"])))
+        self.gal_list.set_tile_size(self.gal_size.currentData())
+        if not self.use_thumbs:
+            self.thumbs.stop()
+        elif not old_thumbs and self.gallery and self.gsel and self.gsel.selectable and not self.start_thumbnails():
+            self.saved_gallery = (self.info_for, self.info_data, self.gsel)
+            self.info_url = ""
+            self.fetch_info()
+        self.set_status("Настройки сохранены", OK_COLOR, hold=True)
 
     def show_history(self, *_):
-        """9.2: открыть окно истории загрузок."""
-        HistoryDialog(self).exec()
+        dlg = HistoryDialog(self)
+        dlg.exec()
+        dlg.deleteLater()
+
+    def _utility(self, button, args, callback):
+        """Для отчёта, версий, обновления и теста сети. Буферы принадлежат конкретному запуску."""
+        p = child_process(self, merge=False)
+        button.setEnabled(False)
+
+        def finish(code, *_):
+            button.setEnabled(True)
+            p.deleteLater()
+            if self.closing:
+                return
+            data = bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace").strip()
+            if code:
+                error = bytes(p.readAllStandardError()).decode("utf-8", errors="replace").strip()
+                self.append(error[-4000:] or p.errorString())
+            callback(code, data)
+
+        p.finished.connect(finish)
+        p.errorOccurred.connect(lambda e: finish(1) if e == QProcess.FailedToStart else None)
+        p.setProgram(PY)
+        p.setArguments(PY_FLAGS + args)
+        return p
 
     def show_versions(self, *_):
-        """10: асинхронно показать версии движков через QProcess."""
-        p = QProcess(self)
-        p.setProcessChannelMode(QProcess.MergedChannels)
-        modifier = getattr(p, "setCreateProcessArgumentsModifier", None)
-        if os.name == "nt" and modifier:
-            modifier(hide_console)
-        env = QProcessEnvironment.systemEnvironment()
-        env.insert("PYTHONIOENCODING", "utf-8")
-        env.insert("PYTHONUTF8", "1")
-        p.setProcessEnvironment(env)
-        p.setWorkingDirectory(BASE)
-        self._versions_buf = []
-        p.readyReadStandardOutput.connect(lambda: self._versions_buf.append(bytes(p.readAllStandardOutput())))
-        p.finished.connect(lambda *_: self._versions_done(p))
-        p.errorOccurred.connect(lambda e: self.set_status(f"Не удалось получить версии: {p.errorString()}", ERR_COLOR))
-        p.start(PY, [CLI, "--versions"])
+        self._utility(self.versions_btn, [CLI, "--versions"], self._versions_done).start()
 
-    def _versions_done(self, p):
-        data = b"".join(self._versions_buf).decode("utf-8", errors="replace").strip()
-        self._versions_buf = []
-        self.append(data or "версии недоступны")
-        self.set_status("Версии движков выведены в диагностику", OK_COLOR)
-        p.deleteLater()
+    def _versions_done(self, code, data):
+        if code or not data:
+            self.set_status("Не удалось получить версии движков", ERR_COLOR, hold=True)
+            return
+        self.append(data)
+        self.set_status("Версии движков выведены в диагностику", OK_COLOR, hold=True)
 
     def copy_report(self):
-        """4.9: асинхронное получение отчёта через QProcess, без блокировки GUI."""
-        p = QProcess(self)
-        p.setProcessChannelMode(QProcess.MergedChannels)
-        modifier = getattr(p, "setCreateProcessArgumentsModifier", None)
-        if os.name == "nt" and modifier:
-            modifier(hide_console)
-        env = QProcessEnvironment.systemEnvironment()
-        env.insert("PYTHONIOENCODING", "utf-8")
-        env.insert("PYTHONUTF8", "1")
-        p.setProcessEnvironment(env)
-        p.setWorkingDirectory(BASE)
-        self._report_buf = []
-        p.readyReadStandardOutput.connect(lambda: self._report_buf.append(bytes(p.readAllStandardOutput())))
-        p.finished.connect(lambda *_: self._report_done(p))
-        p.errorOccurred.connect(lambda e: self.set_status(f"Не удалось получить отчёт: {p.errorString()}", ERR_COLOR))
-        p.start(PY, [CLI, "--report", "--redact"])
+        self._utility(self.rep_btn, [CLI, "--report", "--redact"], self._report_done).start()
 
-    def _report_done(self, p):
-        data = b"".join(self._report_buf).decode("utf-8", errors="replace").strip()
-        self._report_buf = []
-        QGuiApplication.clipboard().setText(data or "отчёт пуст")
+    def _report_done(self, code, data):
+        if code or not data:
+            self.set_status("Не удалось получить отчёт", ERR_COLOR, hold=True)
+            return
+        if data.startswith("отчёт пуст"):
+            self.set_status("История запусков пока пуста", HINT_COLOR, hold=True)
+            return
+        self.clip.setText(data)
         self.set_status("Отчёт скопирован в буфер обмена: вставьте его в issue")
-        p.deleteLater()
 
     def update_engines(self):
-        busy = self.dl is not None or self.upd is not None or self.info is not None \
-               or (self.thumbs is not None and self.thumbs.proc is not None)  # 10: не обновлять при активных процессах
-        if busy:
+        if any(p is not None for p in (self.dl, self.upd, self.info, self.st)):
             self.set_status("Идёт загрузка, получение сведений или обновление: подождите", HINT_COLOR, hold=True)
             return
-        p = self.upd = QProcess(self)
-        p.setProcessChannelMode(QProcess.MergedChannels)
-        modifier = getattr(p, "setCreateProcessArgumentsModifier", None)
-        if os.name == "nt" and modifier:
-            modifier(hide_console)
-        p.finished.connect(lambda code, _s: self.engines_done(code))
-        p.errorOccurred.connect(lambda e: self.engines_done(1) if e == QProcess.FailedToStart else None)
-        p.finished.connect(p.deleteLater)
-        self.upd_btn.setEnabled(False)
+        self.thumbs.pause()
+        self.upd = self._utility(self.upd_btn, [ENGINE, "--update"], self.engines_done)
         self.set_status("Обновляю yt-dlp и gallery-dl…")
-        p.start(PY, ["-m", "pip", "install", "-U", "yt-dlp[default]", "yt-dlp-ejs", "gallery-dl"])
+        self.upd.start()
 
-    def engines_done(self, code):
+    def engines_done(self, code, data=""):
         self.upd = None
         self.upd_btn.setEnabled(True)
-        try:
-            from importlib.metadata import version
-            v = f"yt-dlp {version('yt-dlp')}, gallery-dl {version('gallery-dl')}"
-        except Exception:
-            v = ""
-        msg = ("Движки обновлены: " + v) if code == 0 else "Не удалось обновить движки (сеть или pip)"
+        self.thumbs.resume()
+        msg = "Движки обновлены" if code == 0 else "Не удалось обновить движки (сеть или pip)"
+        if not code and data:
+            self.append("\n".join(data.splitlines()[-2:]))
         self.append(msg)
         self.set_status(msg, OK_COLOR if code == 0 else ERR_COLOR, hold=True)
+        if self.pending_info:
+            self.pending_info = False
+            self.info_timer.start(0)
+        self.pump()
 
     def gal_size_relabel(self):
         names = {"s": L("Мелкие", "Small"), "m": L("Средние", "Medium"), "l": L("Крупные", "Large")}
         self.gal_size.setToolTip(L("Размер плиток", "Tile size"))
+        self.gal_size.setAccessibleName(self.gal_size.toolTip())
         for i in range(self.gal_size.count()):
             self.gal_size.setItemText(i, names[self.gal_size.itemData(i)])
 
     def on_gal_size(self, _i):
         key = self.gal_size.currentData()
         self.gal_list.set_tile_size(key)
-        save_cfg(tile_size=key)
+        self.store_settings(tile_size=key)
 
     def retranslate(self):
         for cls in (TLabel, TButton, TCheck):
             for w in self.findChildren(cls):
                 w.retr()
         self.url.setPlaceholderText(tr("Вставьте ссылку на видео, аудио или галерею"))
-        self.type.setItemText(0, tr("Видео"))
-        self.type.setItemText(1, tr("Аудио"))
+        self.url.setAccessibleName(self.url.placeholderText())
+        self.clear_link.setToolTip(L("Очистить поле", "Clear link"))
+        self.type.retranslate()
+        self.empty.retranslate()
+        for i, (_key, label) in enumerate(audio_formats()):
+            self.audio_fmt.setItemText(i, label)
+        self.audio_fmt.setAccessibleName(tr("Формат аудио"))
         self.open_btn.setText(tr("Открыть папку"))
         self.gal_size_relabel()
         self.folder_act.setText(tr("Изменить папку загрузок…"))
         self.head.set_theme(self.dark)
         self.head.retranslate()
+        t = th.tokens(self.dark)
+        self.link_action.setIcon(icon("link", t["text2"]))
+        self.clear_link.setIcon(icon("close", t["text2"]))
+        self.folder_icon.setPixmap(icon("folder", t["text2"]).pixmap(17, 17))
+        for btn, name in ((self.open_btn, "open"), (self.change_folder, "pen"), (self.diag_btn, "diagnostics"),
+                          (self.hist_btn, "history"), (self.settings_btn, "settings"), (self.rm_btn, "remove"),
+                          (self.clear_btn, "check"), (self.resume, "play"), (self.cancel, "clear"),
+                          (self.rep_btn, "copy"), (self.upd_btn, "refresh"), (self.versions_btn, "info")):
+            role = "accent_text" if btn is self.change_folder else "err" if btn is self.cancel else "text2"
+            btn.setIcon(icon(name, t[role]))
+            if btn not in (self.diag_btn, self.settings_btn, self.hist_btn):
+                btn.setIconSize(QSize(22, 16))
+        if self.status_color:
+            self.status.setStyleSheet(f"color:{t[self.status_color]};")
+        self.env_note.setStyleSheet(f"color:{HINT_COLOR};")
+        self.hist_btn.setToolTip(tr("История загрузок") + "  (Ctrl+H)")
+        self.settings_btn.setToolTip(tr("Настройки") + "  (Ctrl+,)")
+        self.update_go()
         if self.jobs:
             self.refresh_list()
         self.gal_relabel()
 
     def toggle_lang(self):
         i18n.set_lang("ru" if i18n.LANG == "en" else "en")
-        save_cfg(lang=i18n.LANG)
+        self.store_settings(lang=i18n.LANG)
         self.retranslate()
 
     def toggle_theme(self):
         self.dark = not self.dark
         apply_theme(QApplication.instance(), self.dark)
-        save_cfg(theme="dark" if self.dark else "light")
+        self.store_settings(theme="dark" if self.dark else "light")
         self.pl_label.setStyleSheet(f"color:{HINT_COLOR};")
-        self.env_note.setStyleSheet(f"color:{HINT_COLOR};")
         self.bar.setStyleSheet(GREEN_BAR if self.bar.styleSheet() else "")
-        for w in self.findChildren(QWidget):  # виджеты со своим стилем кэшируют палитру: перечитываем
-            st = w.styleSheet()
-            if st:
-                w.setStyleSheet("")
-                w.setStyleSheet(st)
         self.retranslate()
 
     def run_selftest(self):
-        if self.dl is not None or self.st is not None:
+        if self.dl is not None or self.st is not None or self.upd is not None:
             self.set_status("Идёт загрузка или проверка: подождите", HINT_COLOR, hold=True)
             return
-        p = self.st = QProcess(self)
-        env = QProcessEnvironment.systemEnvironment()
-        env.insert("PYTHONIOENCODING", "utf-8")
-        env.insert("PYTHONUTF8", "1")
-        p.setProcessEnvironment(env)
-        p.setProcessChannelMode(QProcess.MergedChannels)
-        p.setWorkingDirectory(BASE)
-        modifier = getattr(p, "setCreateProcessArgumentsModifier", None)
-        if os.name == "nt" and modifier:
-            modifier(hide_console)
-        p.finished.connect(lambda code, _s, pr=p: self.selftest_done(pr))
-        p.errorOccurred.connect(lambda e, pr=p: self.selftest_done(pr) if e == QProcess.FailedToStart else None)
-        p.finished.connect(p.deleteLater)
+        self.st = self._utility(self.st_btn, ["-u", CLI, "--selftest"], self.selftest_done)
         self.log.clear()
-        self.st_btn.setEnabled(False)
         self.set_status("Проверяю сеть: до минуты…")
-        p.start(PY, ["-u", CLI, "--selftest"])
+        self.st.start()
 
-    def selftest_done(self, p):
-        if p is not self.st:
-            return
+    def selftest_done(self, code, out):
         self.st = None
-        self.st_btn.setEnabled(True)
-        out = bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace").strip()
-        if not out:
-            self.set_status("Не удалось выполнить проверку сети", ERR_COLOR, hold=True)
-            return
         for line in out.splitlines():
             self.append(line)
-        QGuiApplication.clipboard().setText(out)
-        self.set_status("Результат скопирован в буфер обмена: вставьте его в issue", OK_COLOR, hold=True)
-
-    def after_info(self):
-        if getattr(self, "want_add", False):
-            self.want_add = False
-            if self.info_done_url == self.url.text().strip():
-                self.add_job()
+        if code or not out:
+            self.set_status("Не удалось выполнить проверку сети", ERR_COLOR, hold=True)
+        else:
+            self.clip.setText(out)
+            self.set_status("Результат скопирован в буфер обмена: вставьте его в issue", OK_COLOR, hold=True)
+        self.pump()
 
     def check_env(self):
         miss = [n for n in ("ffmpeg.exe", "ffprobe.exe", "ciadpi.exe")
@@ -1909,24 +2051,38 @@ class Window(QMainWindow):
             self.env_note.setText("Внимание: " + "; ".join(notes))
         self.env_note.setVisible(bool(notes))
 
-    def open_folder(self):
+    def open_folder(self, *_, sub=None):
         base = downloads_dir()
-        d = os.path.join(base, self.last_sub) if self.last_sub else base
+        sub = self.last_sub if sub is None else sub
+        d = os.path.join(base, sub) if sub in MEDIA else base
         if not os.path.isdir(d):
             d = base
-        os.makedirs(d, exist_ok=True)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(d))
+        try:
+            os.makedirs(d, exist_ok=True)
+            if QDesktopServices.openUrl(QUrl.fromLocalFile(d)):
+                return
+        except OSError as exc:
+            self.append(str(exc))
+        self.set_status("Папка загрузок недоступна. Выберите другую папку.", ERR_COLOR, hold=True)
 
     def closeEvent(self, event):
         if self.upd is not None:  # 12: не закрывать окно во время обновления движков
             self.set_status("Дождитесь завершения обновления движков", HINT_COLOR, hold=True)
             event.ignore()
             return
+        self.closing = True
         self.info_timer.stop()
-        self.kill_tree(self.info)
-        self.kill_tree(self.dl)
-        self.kill_tree(self.st)
+        # Прерванное при выходе задание остаётся в очереди. Сигнал finished
+        # больше не запускает очередное задание и не записывает ложный сбой.
+        self.save_queue()
         self.thumbs.stop()
+        pending = [p for p in self.findChildren(QProcess) if p.state() != QProcess.NotRunning]
+        for p in pending:
+            self.kill_tree(p)
+        for p in pending:
+            if p.state() != QProcess.NotRunning and not p.waitForFinished(1500):
+                p.kill()
+                p.waitForFinished(500)
         event.accept()
 
 
@@ -1939,6 +2095,9 @@ def main():
     i18n.set_lang(cfg.get("lang") or ("ru" if QLocale.system().name().startswith("ru") else "en"))
     apply_theme(app, cfg.get("theme") != "light")
     w = Window()
+    # Оставляем место для системной рамки и заголовка при крупном масштабе Windows.
+    area = w.screen().availableGeometry().size() - QSize(24, 56)
+    w.resize(w.size().boundedTo(area))
     w.show()
     return app.exec()
 

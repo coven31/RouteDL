@@ -3,14 +3,9 @@
 import os
 import re
 import sys
-import tempfile
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-_fd, QPATH = tempfile.mkstemp(suffix=".json")
-os.close(_fd)
-os.remove(QPATH)
-os.environ["ROUTEDL_QUEUE"] = QPATH
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from PySide6.QtWidgets import QApplication
@@ -18,6 +13,7 @@ from PySide6.QtWidgets import QApplication
 import routedl_gact as ga
 import routedl_gui as gui
 import routedl_i18n as i18n
+from gui_profile import isolate
 
 APP = QApplication.instance() or QApplication([])
 URL = "https://example.com/gallery/1"
@@ -44,7 +40,7 @@ def job(state="wait"):
 class ActivityWindow(unittest.TestCase):
     def setUp(self):
         i18n.set_lang("ru")
-        gui.QUEUE = QPATH
+        isolate(self)
         self.w = gui.Window()
         self.w.jobs = []
 
@@ -52,8 +48,6 @@ class ActivityWindow(unittest.TestCase):
         self.w.info_timer.stop()
         self.w.deleteLater()
         i18n.set_lang("ru")
-        if os.path.exists(QPATH):
-            os.remove(QPATH)
 
     def load(self, d, url=URL):
         w = self.w

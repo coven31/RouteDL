@@ -33,7 +33,7 @@ class TileDelegate(QStyledItemDelegate):
         pal = option.palette
         accent, text = QColor(pal.color(pal.ColorRole.Highlight)), QColor(pal.color(pal.ColorRole.Text))
         on = is_checked(index)
-        hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        hover = bool(option.state & (QStyle.StateFlag.State_MouseOver | QStyle.StateFlag.State_HasFocus))
         r = option.rect.adjusted(PAD, PAD, -PAD, -PAD)
         area = QRect(r.left(), r.top(), r.width(), r.width() * 3 // 4)
         p.save()
@@ -61,7 +61,7 @@ class TileDelegate(QStyledItemDelegate):
             p.fillRect(area, veil)
         p.setClipping(False)
         if on:
-            pen = QPen(accent, 2)
+            pen = QPen(accent, 3 if hover else 2)
         else:
             edge = QColor(text)
             edge.setAlpha(110 if hover else 60)
@@ -100,14 +100,14 @@ class TileDelegate(QStyledItemDelegate):
         pal = option.palette
         accent, text = QColor(pal.color(pal.ColorRole.Highlight)), QColor(pal.color(pal.ColorRole.Text))
         on = is_checked(index)
-        hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        hover = bool(option.state & (QStyle.StateFlag.State_MouseOver | QStyle.StateFlag.State_HasFocus))
         r = option.rect.adjusted(PAD, PAD, -PAD, -PAD)
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         if on:
             fill = QColor(accent)
             fill.setAlpha(40)
-            pen = QPen(accent, 2)
+            pen = QPen(accent, 3 if hover else 2)
         else:
             fill = QColor(0, 0, 0, 0)
             edge = QColor(text)
@@ -159,6 +159,7 @@ class GalList(QListWidget):
         self.setWrapping(True)
         self.setUniformItemSizes(False)  # размер даёт делегат по текущей сетке
         self.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        self.setMouseTracking(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setSpacing(0)
         self.setGridSize(QSize(gg.MIN_W, gg.TILE_H))
@@ -166,6 +167,19 @@ class GalList(QListWidget):
         self.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.verticalScrollBar().setSingleStep(24)
         self.verticalScrollBar().valueChanged.connect(lambda _v: self.view_changed.emit())
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.currentItem() is not None:
+            if not event.isAutoRepeat():
+                self.itemClicked.emit(self.currentItem())
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def sizeHint(self):
+        # QScrollArea учитывает рекомендуемую высоту даже при наличии свободной
+        # прокрутки внутри списка. Лишнее место основная раскладка отдаст галерее.
+        return QSize(super().sizeHint().width(), self.minimumHeight())
 
     def avail_width(self):
         bar = self.verticalScrollBar()

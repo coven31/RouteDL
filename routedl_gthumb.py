@@ -45,17 +45,16 @@ def scan_cache(folder):
     """[(путь, mtime, размер)] файлов .jpg кэша."""
     out = []
     try:
-        names = os.listdir(folder)
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if entry.name.endswith(".jpg") and entry.is_file(follow_symlinks=False):
+                        st = entry.stat(follow_symlinks=False)
+                        out.append((entry.path, st.st_mtime, st.st_size))
+                except OSError:
+                    continue
     except OSError:
-        return out
-    for name in names:
-        p = os.path.join(folder, name)
-        try:
-            if name.endswith(".jpg") and os.path.isfile(p):
-                st = os.stat(p)
-                out.append((p, st.st_mtime, st.st_size))
-        except OSError:
-            pass
+        pass
     return out
 
 
@@ -127,9 +126,10 @@ def decode_size(w, h, max_w=THUMB_W):
     """Размер для QImageReader.setScaledSize или None, если изображение слишком большое (больше MAX_PIXELS) или пустое."""
     if w <= 0 or h <= 0 or w * h > MAX_PIXELS:
         return None
-    if w <= max_w:
+    longest = max(w, h)
+    if longest <= max_w:
         return w, h
-    return max_w, max(1, round(h * max_w / w))
+    return max(1, round(w * max_w / longest)), max(1, round(h * max_w / longest))
 
 
 # ---------- строки ядра ----------
@@ -144,7 +144,7 @@ def parse_line(line):
         return None
     try:
         d = json.loads(line[len(PREFIX):])
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(d, dict):
         return None

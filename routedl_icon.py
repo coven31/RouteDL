@@ -14,9 +14,10 @@ def draw_icon(size=256):
     p = QPainter(img)
     p.setRenderHint(QPainter.Antialiasing)
     s = size / 256
-    g = QLinearGradient(0, 0, 0, size)
-    g.setColorAt(0, QColor("#1e88e5"))
-    g.setColorAt(1, QColor("#0d47a1"))
+    g = QLinearGradient(0, 0, size * 0.7, size)
+    g.setColorAt(0, QColor("#68BEFF"))
+    g.setColorAt(0.5, QColor("#397DFA"))
+    g.setColorAt(1, QColor("#214EC6"))
     p.setBrush(g)
     p.setPen(Qt.NoPen)
     p.drawRoundedRect(QRectF(8 * s, 8 * s, 240 * s, 240 * s), 52 * s, 52 * s)

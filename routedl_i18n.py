@@ -21,6 +21,27 @@ def L(ru, en):
 EN = {
     # подписи и подсказки
     "Вставьте ссылку на видео, аудио или галерею": "Paste a video, audio or gallery link",
+    "Вставить ссылку": "Paste link",
+    "В буфере обмена нет подходящей ссылки": "No valid link on the clipboard",
+    "Изменить папку": "Change folder",
+    "Проверяю…": "Checking…",
+    "Пауза": "Pause",
+    "Продолжить": "Resume",
+    "Продолжить очередь": "Resume queue",
+    "История": "History",
+    "Диагностика": "Diagnostics",
+    "Не удалось получить сведения. Проверьте ссылку и повторите.": "Could not get details. Check the link and try again.",
+    "Папка загрузок недоступна. Выберите другую папку.": "Downloads folder unavailable. Choose a different folder.",
+    "Проверить и установить новые версии yt-dlp и gallery-dl": "Check for and install updates to yt-dlp and gallery-dl",
+    "Публичные серверы видят адрес сайта. Включайте только для общедоступных материалов.":
+        "Public servers can see the site address. Enable only for publicly available content.",
+    "История запусков пока пуста": "There are no recent runs to report",
+    "Не удалось записать историю загрузок": "Could not save download history",
+    "Не удалось получить версии движков": "Could not get engine versions",
+    "Не удалось получить отчёт": "Could not generate the report",
+    "Не удалось сохранить настройки. Проверьте права на запись.": "Could not save settings. Check write permissions.",
+    "Не удалось сохранить очередь на диск": "Could not save the queue to disk",
+    "Пропущены некорректные записи очереди": "Invalid queue entries were skipped",
     "Скачать как:": "Download as:",
     "Видео": "Video",
     "Аудио": "Audio",
@@ -28,7 +49,7 @@ EN = {
     "Качество:": "Quality:",
     "Авто": "Auto",
     "Лучшее до 1080p": "Best up to 1080p",
-    "Встроить обложку (только MP3)": "Embed cover art (MP3 only)",
+    "Встроить обложку (MP3, M4A)": "Embed cover art (MP3, M4A)",
     "Скачать": "Download",
     "Скачать. Несколько ссылок встанут в очередь и пойдут по одной": "Download. Several links are queued and run one by one",
     "Отмена": "Cancel",
@@ -43,9 +64,8 @@ EN = {
     "Исходный формат (без перекодировки)": "Original format (no re-encoding)",
     "Изменить папку загрузок…": "Change download folder…",
     "Отчёт": "Report",
-    "Скопировать анонимный отчёт о последних запусках (для issue)": "Copy an anonymous report of recent runs (for an issue)",
+    "Скопировать отчёт без названий сайтов и времени запуска": "Copy a report with site names and start times hidden",
     "Обновить движки": "Update engines",
-    "Обновить yt-dlp и gallery-dl: сайты ломают их раз в 1-3 недели": "Update yt-dlp and gallery-dl: sites break them every 1-3 weeks",
     "Тест сети": "Network test",
     "Проверить, какие сайты открываются напрямую и где помогает обход. Результат копируется в буфер":
         "Check which sites open directly and where the bypass helps. The result is copied to the clipboard",
@@ -55,6 +75,11 @@ EN = {
     "Повторить через резервные узлы…": "Retry via backup nodes…",
     "Продолжить восстановленную очередь": "Resume the restored queue",
     "Убрать выбранное": "Remove selected",
+    "Убрать": "Remove",
+    "Очистить": "Clear",
+    "Вся галерея: 1 файл": "Whole gallery: 1 file",
+    "Не удалось получить миниатюры. Выбор файлов сохранён.": "Could not load thumbnails. Your selection has been kept.",
+    "Галерея изменилась: выберите файлы заново": "The gallery changed. Select the files again.",
     "Ожидающее убирается из очереди, текущая загрузка отменяется":
         "A waiting item is removed from the queue, the current download is cancelled",
     "Очистить завершённые": "Clear finished",
@@ -74,7 +99,6 @@ EN = {
     "Тёмная тема": "Dark theme",
     "Папка загрузок": "Downloads folder",
     "Настройки": "Settings",
-    "⚙ Настройки": "⚙ Settings",
     "Выбрать…": "Choose…",
     "Язык": "Language",
     "Тема": "Theme",
@@ -88,7 +112,6 @@ EN = {
     "Исходный формат": "Original format",
     "Настройки сохранены": "Settings saved",
     "История загрузок": "Download history",
-    "📜 История": "📜 History",
     "Версии": "Versions",
     "Версии движков выведены в диагностику": "Engine versions printed to diagnostics",
     "Идёт загрузка, получение сведений или обновление: подождите": "Download, info fetch or update in progress: please wait",
@@ -141,22 +164,23 @@ EN = {
     "Галерея изображений: считаю файлы…": "Image gallery: counting files…",
     "Получаю список файлов…": "Fetching file list…",
     "Дождитесь завершения обновления движков": "Wait for the engine update to finish",
-    "⏸ Пауза": "⏸ Pause",
-    "▶ Продолжить": "▶ Resume",
     "Пауза очереди: текущая загрузка завершится, следующая не запустится": "Queue paused: current download finishes, next one will not start",
     "Приостановить очередь: текущая загрузка завершится, следующая не запустится": "Pause queue: current download finishes, next one will not start",
     "Галерея изображений (число файлов узнать не удалось)": "Image gallery (could not count the files)",
     "Сохранится как: MP3": "Will be saved as: MP3",
+    "Сохранится как: исходный формат": "Will be saved in the original format",
     "Сохранится как: FLAC (без потерь)": "Will be saved as: FLAC (lossless)",
     "Сохранится как: FLAC (без потерь, как в источнике)": "Will be saved as: FLAC (lossless, same as source)",
     "Сохранится как: WAV (без потерь, как в источнике)": "Will be saved as: WAV (lossless, same as source)",
     (
-        "Резервные узлы это публичные анонимные серверы.\n\n"
-        "Через них не передаются логины и cookies, но не вводите там пароли и личные данные.\n\n"
+        "Резервные узлы принадлежат третьим лицам.\n\n"
+        "Оператор узла видит адрес назначения, а при HTTP может видеть и содержимое. "
+        "Используйте только общедоступные ссылки.\n\n"
         "Повторить загрузку через них один раз?"
     ): (
-        "Backup nodes are public anonymous servers.\n\n"
-        "Logins and cookies are not sent through them, but do not enter passwords or personal data there.\n\n"
+        "Backup nodes are operated by third parties.\n\n"
+        "The operator can see the destination and, for plain HTTP, the content. "
+        "Only use public links.\n\n"
         "Retry the download through them once?"
     ),
     # выбор файлов галереи (R3a)
@@ -171,6 +195,8 @@ EN = {
         "Selecting individual files is unavailable for this gallery: the whole gallery will be downloaded",
     "Галерея изменилась: обновите сведения и повторите": "The gallery changed: refresh the details and retry",
     "Галерея изменилась во время загрузки: проверьте файлы": "The gallery changed during the download: check the files",
+    "Галерея загружена частично": "Gallery download incomplete",
+    "Файл или страница не найдены. Проверьте ссылку.": "File or page not found. Check the link.",
     # причины сбоев
     "Сайт просит подтвердить, что вы не бот. Подождите несколько минут или смените сеть: вход в аккаунт RouteDL не поддерживает.":
         "The site asks you to confirm you are not a bot. Wait a few minutes or change networks: RouteDL does not support signing in.",
@@ -185,7 +211,8 @@ EN = {
     "Трансляция или премьера ещё не началась.": "The stream or premiere has not started yet.",
     "Сайт, вероятно, сменил защиту. Нажмите «Обновить движки» и повторите.":
         "The site has probably changed its protection. Click “Update engines” and retry.",
-    "Не найден ffmpeg: запустите install.bat.": "ffmpeg not found: run install.bat.",
+    "Не найден FFmpeg. Переустановите RouteDL или распакуйте архив заново.":
+        "FFmpeg was not found. Reinstall RouteDL or extract the archive again.",
     "Поток защищён DRM: скачать его нельзя.": "The stream is DRM-protected: it cannot be downloaded.",
     "У части файлов совпали имена, сохранён только первый из группы.":
         "Some files have identical names, only the first of each group was saved.",
@@ -200,6 +227,8 @@ _PAT = [
     (r"Скачать (\d+) (?:файл|файла|файлов)", r"Download \1 files"),
     (r"Выбрано (\d+) из (\d+)", r"Selected \1 of \2"),
     (r"Вся галерея: (\d+) (?:файл|файла|файлов)", r"Whole gallery: \1 files"),
+    (r"В галерее совпадают имена\. Возможное число пропущенных файлов: (\d+)\.",
+     r"Some filenames in this gallery are identical. Files that may be skipped: \1."),
     (r"Получено сведений о файлах: (\d+) из (\d+)", r"File details received: \1 of \2"),
     (r"Получено сведений о файлах: (\d+)", r"File details received: \1"),
     (r"([▸▾]) Диагностика", r"\1 Diagnostics"),
@@ -223,6 +252,8 @@ _PAT = [
     (r"Повторить через резервные узлы: (.*)", r"Retry via backup nodes: \1"),
     (r"Источник: (.*), без потерь", r"Source: \1, lossless"),
     (r"Источник: (.*), сжатый \(с потерями\)", r"Source: \1, lossy"),
+    (r"Источник: (.*)", r"Source: \1"),
+    (r"Сохранится как: (FLAC|M4A|WAV|OPUS)", r"Will be saved as: \1"),
     (r"Не удалось запустить (.*)", r"Failed to start \1"),
     (r"Не удалось сохранить очередь: (.*)", r"Failed to save queue: \1"),
     (r"Конвертация в (.*): у длинных записей занимает несколько минут…", r"Converting to \1: long recordings take several minutes"),
@@ -309,8 +340,10 @@ _PAT = [
 ]
 PAT = [(re.compile(p, re.S), r) for p, r in _PAT]
 FRAG = [("нет в bin: ", "missing in bin: "), ("не найден Deno (нужен для YouTube)", "Deno not found (needed for YouTube)"),
+        ("исходный формат", "original format"),
         (" кбит/с", " kbps")]
 _TITLE = [(re.compile(p), r) for p, r in [
+    (r"^Галерея \(1 файл\): ", "Gallery (1 file): "),
     (r"^Галерея \((\d+) (?:файл|файла|файлов)\): ", r"Gallery (\1 files): "),
     (r"^Галерея: ", "Gallery: "),
     (r" \(плейлист, аудио\)", " (playlist, audio)"),

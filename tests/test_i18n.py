@@ -57,11 +57,14 @@ def sink_strings(tree, only=None):
     return out
 
 
-def literal(tree, var):
+def literal(tree, var, *, column=None):
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == var for t in node.targets):
+            if column is not None:
+                # В EXPLAIN шаблоны общие с ядром. Переводу подлежит второй столбец.
+                return [ast.literal_eval(row.elts[column]) for row in node.value.elts]
             return ast.literal_eval(node.value)
-    return None
+    raise AssertionError(f"Table not found: {var}")
 
 
 class I18n(unittest.TestCase):
@@ -90,7 +93,7 @@ class I18n(unittest.TestCase):
     def test_gui_tables(self):
         tree = parse("routedl_gui.py")
         route = parse("routedl_groute.py")  # C1: подписи бейджа и названия маршрута переехали из окна в модель шапки
-        texts = ([m for _, m in literal(tree, "EXPLAIN")] + [b[0] for b in literal(route, "_BADGE").values()]
+        texts = (literal(tree, "EXPLAIN", column=1) + [b[0] for b in literal(route, "_BADGE").values()]
                  + list(literal(route, "_TITLE").values()))
         bad = [s for s in texts if CYR.search(i18n.tr(s))]
         self.assertEqual(bad, [])

@@ -3,20 +3,16 @@ import json
 import os
 import re
 import sys
-import tempfile
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-_fd, QPATH = tempfile.mkstemp(suffix=".json")
-os.close(_fd)
-os.remove(QPATH)
-os.environ["ROUTEDL_QUEUE"] = QPATH
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from PySide6.QtWidgets import QApplication
 
 import routedl_gui as gui
 import routedl_i18n as i18n
+from gui_profile import isolate
 
 APP = QApplication.instance() or QApplication([])
 URL = "https://example.com/gallery/1"
@@ -37,7 +33,7 @@ ALL = {"tool": "gallery", "count": 1500, "entries": 1500, "granularity": "all", 
 class GalleryWindow(unittest.TestCase):
     def setUp(self):
         i18n.set_lang("ru")
-        gui.QUEUE = QPATH  # другие тесты могли импортировать окно раньше: настоящий queue.json не трогаем
+        isolate(self)
         self.w = gui.Window()
         self.w.jobs = []
 
@@ -45,8 +41,6 @@ class GalleryWindow(unittest.TestCase):
         self.w.info_timer.stop()
         self.w.deleteLater()
         i18n.set_lang("ru")
-        if os.path.exists(QPATH):
-            os.remove(QPATH)
 
     def load(self, d, url=URL):
         w = self.w
@@ -68,6 +62,20 @@ class GalleryWindow(unittest.TestCase):
         self.assertTrue(w.go.isEnabled())
         self.assertTrue(all(w.gal_list.item(i).checkState() == gui.Qt.CheckState.Checked for i in range(5)))
         self.assertTrue(w.gal_hint.isHidden())
+
+    def test_name_collisions_are_visible_before_download(self):
+        self.load(info(warnings=["names_collide:2", "unknown"]))
+        w = self.w
+        self.assertFalse(w.gal_warning.isHidden())
+        self.assertIn("пропущенных файлов: 2", w.gal_warning.text())
+        self.assertTrue(w.go.isEnabled())
+        w.gal_select_none()
+        self.assertEqual(w.gal_hint.text(), "Выберите хотя бы один файл")
+        i18n.set_lang("en")
+        w.retranslate()
+        self.assertIn("may be skipped: 2", w.gal_warning.text())
+        self.load(info(warnings=[None, "names_collide:0", "names_collide:???"]), URL + "2")
+        self.assertTrue(w.gal_warning.isHidden())
 
     def test_click_toggles(self):
         self.load(info(5))
@@ -160,7 +168,7 @@ class GalleryWindow(unittest.TestCase):
         job = w.build_job()
         w.jobs.append(job)
         w.save_queue()
-        with open(QPATH, encoding="utf-8") as f:
+        with open(gui.QUEUE, encoding="utf-8") as f:
             saved = json.load(f)
         self.assertEqual(saved[0]["args"][-4:], ["--select", "2-5", "--expect-sig", SIG])
 
@@ -225,6 +233,16 @@ class GalleryWindow(unittest.TestCase):
     def test_code0_without_result_unchanged(self):
         self.finish(0)
         self.assertEqual(self.w.status.text(), "Готово: файлы в папке загрузок")
+
+    def test_partial_download_shows_counts_in_both_languages(self):
+        self.finish(7, {"selected": 3, "saved": 1, "skipped_existing": 1, "failed": 1})
+        w = self.w
+        self.assertIn("Сохранено 1 из 3; уже были: 1; не удалось: 1", w.status.text())
+        self.assertEqual(w.jobs[0]["state"], "fail")
+        i18n.set_lang("en")
+        w.retranslate()
+        self.assertIn("Saved 1 of 3; already present: 1; failed: 1", w.status.text())
+        self.assertFalse(CYR.search(w.status.text()))
 
     def test_english(self):
         i18n.set_lang("en")

@@ -15,6 +15,16 @@ HINT_TRUNC = "Индивидуальный выбор недоступен из-
 HINT_ALL = "Выбор отдельных файлов для этой галереи недоступен: загрузка охватит всю галерею"
 
 
+def name_warning(warnings):
+    """Показываем только известное предупреждение о совпадениях во всей галерее."""
+    if isinstance(warnings, list):
+        for value in warnings:
+            match = isinstance(value, str) and re.fullmatch(r"names_collide:([1-9][0-9]{0,9})", value)
+            if match:
+                return f"В галерее совпадают имена. Возможное число пропущенных файлов: {match[1]}."
+    return ""
+
+
 def files_word(n):
     """«1 файл», «2 файла», «5 файлов», «11 файлов», «21 файл»."""
     if n % 100 in range(11, 15):
@@ -37,7 +47,10 @@ class GallerySel:
         if not isinstance(d, dict) or d.get("tool") != "gallery":
             raise ValueError("не сведения о галерее")
         items, sig, count = d.get("items"), d.get("sig"), d.get("count")
-        ok = (d.get("granularity") == "file" and isinstance(items, list) and items
+        if count is not None and (type(count) is not int or not 0 <= count < 2 ** 31):
+            raise ValueError("некорректное число файлов")
+        ok = (not d.get("truncated") and d.get("granularity") == "file" and isinstance(items, list) and items
+              and len(items) <= sel.MAX_ITEMS and all(isinstance(item, str) for item in items)
               and sg.valid_sig(sig) and (count is None or len(items) == count))
         return cls(count or (len(items) if ok else 0), items if ok else None, sig if ok else None, d.get("truncated"))
 
@@ -108,7 +121,7 @@ def _json_after(line, prefix):
         return None
     try:
         d = json.loads(line[len(prefix):])
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return d if isinstance(d, dict) else None
 

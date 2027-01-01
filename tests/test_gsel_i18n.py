@@ -50,7 +50,8 @@ class GselI18n(unittest.TestCase):
 
     def test_titles(self):
         for n in (1, 4, 5, 21):
-            self.assertEqual(i18n.tr_title(f"Галерея ({g.files_word(n)}): x.com/a"), f"Gallery ({n} files): x.com/a")
+            noun = "file" if n == 1 else "files"
+            self.assertEqual(i18n.tr_title(f"Галерея ({g.files_word(n)}): x.com/a"), f"Gallery ({n} {noun}): x.com/a")
 
     def test_ru_unchanged(self):
         i18n.set_lang("ru")

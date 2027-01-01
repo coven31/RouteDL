@@ -4,31 +4,25 @@
 import os
 import time
 
-from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QSize, QTimer
+from PySide6.QtCore import QObject, QProcess, QSize, QTimer
 from PySide6.QtGui import QImage, QImageReader, QPixmap
 
 import routedl_gthumb as gt
 from routedl_gtile import THUMB_ROLE
+from routedl_qprocess import PY_FLAGS, child_process
 
 DEBOUNCE_MS = 80  # прокрутка и ресайз: запросы уходят, когда вид успокоился
 MAX_RESPAWN = 3   # неожиданных остановок процесса подряд, после чего до паузы, ответа или новой галереи не перезапускаем
 
 
-def _hide_console(a):
-    try:
-        a.flags |= 0x08000000  # CREATE_NO_WINDOW
-    except Exception:
-        pass
-
-
 class ThumbManager(QObject):
     def __init__(self, view, py, cli, base, kill, parent=None):
         super().__init__(parent or view)
-        self.view, self.py, self.cli, self.base, self.kill = view, py, cli, base, kill
+        self.view, self.py, self.cli, self.kill = view, py, cli, kill
         self.dir = os.path.join(base, "cache", "thumbs")
         self.ctl = None
         self.proc = None
-        self.buf = ""
+        self.buf = b""
         self.url = ""
         self.crashes = 0
         self.swept = False
@@ -37,6 +31,9 @@ class ThumbManager(QObject):
         self.timer.setSingleShot(True)
         self.timer.setInterval(DEBOUNCE_MS)
         self.timer.timeout.connect(self.refresh)
+        self.retry_timer = QTimer(self)
+        self.retry_timer.setSingleShot(True)
+        self.retry_timer.timeout.connect(self.refresh)
         self.sweep_timer = QTimer(self)  # 12: периодическая очистка дискового кэша
         self.sweep_timer.setInterval(5 * 60 * 1000)  # 5 минут
         self.sweep_timer.timeout.connect(self.sweep)
@@ -65,15 +62,21 @@ class ThumbManager(QObject):
 
     def reset(self):
         self.timer.stop()
+        self.retry_timer.stop()
         self.kill_proc()
+        for index in self.mem.d:
+            item = self.view.item(index)
+            if item is not None:
+                item.setData(THUMB_ROLE, None)
         self.ctl = None
-        self.buf = ""
+        self.buf = b""
         self.mem = gt.LruCache()
 
     def pause(self):
         """Идёт загрузка: она важнее превью и не делит с ними маршрут."""
         if self.ctl is not None:
             self.ctl.pause()
+            self.retry_timer.stop()
             self.kill_proc()
 
     def resume(self):
@@ -91,7 +94,7 @@ class ThumbManager(QObject):
 
     # ---------- план по видимой области ----------
     def schedule(self, *_):
-        if self.ctl is not None:
+        if self.ctl is not None and not self.retry_timer.isActive():
             self.timer.start()
 
     def refresh(self):
@@ -115,29 +118,19 @@ class ThumbManager(QObject):
             if not need or self.crashes >= MAX_RESPAWN:
                 return
             self.spawn()
-        for line in lines:
-            self.proc.write((line + "\n").encode("utf-8"))
+        if self.proc is not None:
+            self.proc.write(("\n".join(lines) + "\n").encode("utf-8"))
 
     # ---------- процесс ядра ----------
     def spawn(self):
-        p = QProcess(self)
-        env = QProcessEnvironment.systemEnvironment()
-        env.insert("PYTHONIOENCODING", "utf-8")
-        env.insert("PYTHONUTF8", "1")
-        env.insert("PYTHONUNBUFFERED", "1")
-        env.insert("PATH", os.path.join(self.base, "bin") + os.pathsep + env.value("PATH"))
-        p.setProcessEnvironment(env)
-        p.setWorkingDirectory(self.base)
+        p = child_process(self, merge=False)
         p.setStandardErrorFile(QProcess.nullDevice())
-        modifier = getattr(p, "setCreateProcessArgumentsModifier", None)
-        if os.name == "nt" and modifier:
-            modifier(_hide_console)
         p.readyReadStandardOutput.connect(lambda pr=p: self.on_output(pr))
         p.finished.connect(lambda _code, _st, pr=p: self.on_finished(pr))
         p.errorOccurred.connect(lambda err, pr=p: self.on_error(pr, err))
         p.finished.connect(p.deleteLater)
-        self.proc, self.buf = p, ""
-        p.start(self.py, ["-u", self.cli, "--thumbs", self.url])
+        self.proc, self.buf = p, b""
+        p.start(self.py, [*PY_FLAGS, "-u", self.cli, "--thumbs", self.url])
 
     def kill_proc(self):
         p, self.proc = self.proc, None  # снятый процесс больше не считается текущим: его сигналы игнорируются
@@ -145,13 +138,13 @@ class ThumbManager(QObject):
             self.kill(p)
 
     def on_output(self, p):
-        data = bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace")
+        data = bytes(p.readAllStandardOutput())
         if p is not self.proc:
             return
-        self.buf += data.replace("\r\n", "\n")
-        *lines, self.buf = self.buf.split("\n")
+        # QProcess может разделить многобайтный символ в пути между двумя сигналами.
+        *lines, self.buf = (self.buf + data).split(b"\n")
         for line in lines:
-            ev = gt.parse_line(line.strip())
+            ev = gt.parse_line(line.decode("utf-8", errors="replace").strip())
             if ev is not None:
                 self.handle(ev)
 
@@ -159,7 +152,7 @@ class ThumbManager(QObject):
         ctl = self.ctl
         if ctl is None:
             return
-        if ev["kind"] == "ready":
+        if ev["kind"] in ("result", "fail"):
             self.crashes = 0
         for act in ctl.on_event(ev):
             if act[0] == "decode":
@@ -176,17 +169,18 @@ class ThumbManager(QObject):
         self.crashes += 1
         if self.ctl is not None:
             self.ctl.process_died()
-            if self.crashes < MAX_RESPAWN:  # 12: ограниченная повторная попытка через таймер
-                QTimer.singleShot(1000, self.retry_spawn)
-
-    def retry_spawn(self):
-        """Повторная попытка запуска процесса миниатюр после аварии (12)."""
-        if self.proc is None and self.ctl is not None and self.crashes < MAX_RESPAWN:
-            self.spawn()
+            if self.crashes < MAX_RESPAWN and not self.ctl.off and not self.ctl.paused:
+                # Пересчитать видимый диапазон: новому процессу нужны и сами запросы.
+                self.timer.stop()
+                self.retry_timer.start(1000)
+            elif self.crashes >= MAX_RESPAWN:
+                self.ctl.off = True
+                self.view.set_thumbs(False)
 
     def on_error(self, p, err):
         if err == QProcess.ProcessError.FailedToStart:
             self.on_finished(p)
+            p.deleteLater()
 
     # ---------- картинки ----------
     def decode(self, i, path):
@@ -194,6 +188,7 @@ class ThumbManager(QObject):
         img, rd = None, None
         try:
             rd = QImageReader(path)
+            rd.setAutoTransform(True)  # фото с телефона могут хранить поворот только в EXIF
             sz = rd.size()
             ds = gt.decode_size(sz.width(), sz.height()) if sz.isValid() else None
             if ds is not None:
@@ -217,7 +212,7 @@ class ThumbManager(QObject):
         cp = self.ctl.cache_path(i) if self.ctl is not None else None
         if not cp:
             return
-        tmp = cp + ".tmp"
+        tmp = f"{cp}.{os.getpid()}.tmp"
         try:
             if img.save(tmp, "JPG", gt.JPEG_Q):
                 os.replace(tmp, cp)
@@ -229,15 +224,21 @@ class ThumbManager(QObject):
             pass
 
     def load_cache(self, i, path):
-        pm = QPixmap(path)
-        if pm.isNull():
+        reader = QImageReader(path)
+        size = reader.size()
+        target = gt.decode_size(size.width(), size.height())
+        if target:
+            reader.setScaledSize(QSize(*target))
+        img = reader.read() if target else QImage()
+        del reader
+        if img.isNull():
             self.remove(path)  # битый файл кэша
             return False
         try:
             os.utime(path, None)  # попадание в кэш: самые давно не использованные уйдут первыми
         except OSError:
             pass
-        self.show(i, pm)
+        self.show(i, QPixmap.fromImage(img))
         return True
 
     def show(self, i, pm):

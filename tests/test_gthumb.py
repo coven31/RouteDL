@@ -4,7 +4,6 @@ import json
 import os
 import sys
 import tempfile
-import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -154,6 +153,7 @@ class CoverRect(unittest.TestCase):
 class DecodeSize(unittest.TestCase):
     def test_downscale_keeps_aspect(self):
         self.assertEqual(gt.decode_size(4000, 3000), (320, 240))
+        self.assertEqual(gt.decode_size(200, 4000), (16, 320))
 
     def test_small_unchanged(self):
         self.assertEqual(gt.decode_size(200, 100), (200, 100))
