@@ -1,4 +1,16 @@
-import argparse, hashlib, json, os, random, re, shutil, socket, subprocess, sys, tempfile, threading, time
+"""RouteDL: консольный интерфейс и координация загрузок."""
+import argparse
+import hashlib
+import json
+import os
+import random
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -9,45 +21,22 @@ import routedl_sel as sel
 import routedl_names as nm
 import routedl_sig as sg
 import routedl_thumbs as th
-from routedl_paths import get_data_dir, data_path, ensure_data_dir  # 11: portable / installed data dirs
+from routedl_config import downloads_dir, load_cfg, number, save_cfg
+from routedl_engine import engine_command
+from routedl_gurl import normalize_url, valid_url
+from routedl_jobs import AUDIO_FORMATS, QUALITIES
+from routedl_paths import data_path, apply_engines_path
+from routedl_report import format_record, valid_record
+from routedl_storage import append_record, load_json, read_records, save_json, update_json
+from routedl_stream import HTTP_STOP_RE, EventCounter, OutputTail, Watchdog, is_error_line, progress_fields
 
-sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-T0 = time.monotonic()  # 4.10: монотонные часы для интервалов
-
-
-def load_json(path, default):
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, type(default)) else default
-    except (OSError, ValueError):
-        return default
-
-
-def save_json(path, data):
-    tmp = f"{path}.{os.getpid()}.tmp"  # атомарно: параллельные процессы не портят файл
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
-    for _ in range(5):
-        try:
-            os.replace(tmp, path)
-            return
-        except OSError:
-            time.sleep(0.1)
-    try:
-        os.remove(tmp)
-    except OSError:
-        pass
-
-
+T0 = time.monotonic()
 BASE = os.path.dirname(os.path.abspath(__file__))
-__version__ = "0.2.0"  # 10: версия приложения для отображения в GUI
+__version__ = "1.0"
 BIN = os.path.join(BASE, "bin")
-ensure_data_dir()  # 11: создать data dir
-CFG = load_json(data_path("routedl.json"), {})  # 11: конфиг в data dir
-if not isinstance(CFG, dict):
-    CFG = {}
-DOWNLOADS = os.environ.get("ROUTEDL_DOWNLOADS") or CFG.get("downloads") or data_path("downloads")
+apply_engines_path()
+CFG = load_cfg()
+DOWNLOADS = downloads_dir(CFG)
 CIADPI = os.path.join(BIN, "ciadpi.exe")
 CACHE = data_path("route_cache.json")  # 11: data dir
 DPI_CACHE = data_path("dpi_strategy.json")  # 11: data dir
@@ -57,10 +46,10 @@ LIST_URLS = CFG.get("list_urls") or [
     "https://cdn.jsdelivr.net/gh/igareck/vpn-configs-for-russia@main/BLACK_VLESS_RUS.txt",
 ]
 pn.XRAY = os.path.join(BIN, "xray.exe")
-pn.LIST = os.path.join(BASE, "list.txt")
-pn.OUT = os.path.join(BASE, "alive.json")
+pn.LIST = data_path("list.txt")  # 11: данные в data dir (Program Files недоступен для записи)
+pn.OUT = data_path("alive.json")
 # окно сдвигает порты для запроса сведений, чтобы он не мешал идущей загрузке
-PORT_OFF = int(os.environ.get("ROUTEDL_PORT_OFFSET") or 0)
+PORT_OFF = int(number(os.environ.get("ROUTEDL_PORT_OFFSET"), 0, 0, 40000))
 pn.BASE_PORT = 21000 + PORT_OFF
 DPI_PORT = 10860 + PORT_OFF
 DPI_URL = f"socks5h://127.0.0.1:{DPI_PORT}"  # socks5h: DNS-запросы тоже через прокси
@@ -70,7 +59,7 @@ RECHECK = 3 * 3600  # через столько часов не-прямой м�
 FIRST_STALL = 45  # с без первого результата на не-последнем маршруте (сайт отвечает, а файлы нет)
 ALIVE_TTL = 3600
 WANT_ALIVE = 8
-TOP_NODES = int(CFG.get("top_nodes") or 16)
+TOP_NODES = int(number(CFG.get("top_nodes"), 16, 1, 64))
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 CHAIN = {"port": DPI_PORT}
 
@@ -99,7 +88,7 @@ PERM_RE = re.compile(r"Video unavailable|video is unavailable|has been removed|n
 POST_MARKS = ("[ExtractAudio]", "[Merger]", "[VideoConvertor]", "[FixupM4a]", "[FixupM3u8]", "[FixupM4v]",
               "[Metadata]", "[EmbedThumbnail]", "[ThumbnailsConvertor]")  # ffmpeg работает молча: это не зависание
 POST_STALL = 1800  # с без вывода во время конвертации (длинные записи кодируются минутами)
-MIN_FREE = int(float(CFG.get("min_free_gb") or 2) * 2 ** 30)
+MIN_FREE = int(number(CFG.get("min_free_gb"), 2, 0, 2 ** 20) * 2 ** 30)
 FILE_RE = re.compile(r"^[A-Za-z]:\\")
 
 ORIG_BUILD = pn.build_config
@@ -122,10 +111,24 @@ def err_lines(text):
     """Строки ошибок. yt-dlp иногда печатает «ERROR:» отдельной строкой, а текст ошибки на следующей."""
     out, prev = [], False
     for l in text.splitlines():
-        if prev or "ERROR" in l or "][error]" in l.lower() or "Got error" in l:
+        if prev or is_error_line(l):
             out.append(l)
         prev = l.strip() == "ERROR:"
     return "\n".join(out)
+
+
+def failure_kind(text):
+    """Конкретная причина важнее общего «Unable to download webpage» у yt-dlp."""
+    errors = err_lines(text)
+    if DISK_RE.search(errors):
+        return "disk"
+    if HTTP_STOP_RE.search(errors):
+        return "stop_http"
+    if PERM_RE.search(errors):
+        return "unavailable"
+    if HTTP_RE.search(errors):
+        return "http"
+    return "net" if NET_RE.search(errors) else "other"
 
 
 def wait_port(port, tries=30):
@@ -138,16 +141,18 @@ def wait_port(port, tries=30):
     return False
 
 
-def probe_origin(origin, proxy=None, t=8):
-    """Код ответа сайта тем же сетевым стеком, что у yt-dlp/gallery-dl. None = нет соединения."""
+def probe_origin(origin, proxy=None, t=8, *, follow=False):
+    """Для проверки связи хватает первого ответа. Для файла проверяем конечный адрес."""
     import requests
     try:
-        r = requests.get(origin, headers={"User-Agent": UA}, timeout=t, allow_redirects=False,
-                         stream=True, proxies={"http": proxy, "https": proxy} if proxy else None)
-        code = r.status_code
-        r.close()
-        return code
-    except Exception:
+        with requests.Session() as session:
+            # Не читать логины из netrc и не менять выбранный маршрут из-за HTTP_PROXY.
+            session.trust_env = False
+            session.max_redirects = 5
+            with session.get(origin, headers={"User-Agent": UA}, timeout=t, allow_redirects=follow,
+                             stream=True, proxies={"http": proxy, "https": proxy} if proxy else None) as response:
+                return response.status_code
+    except (requests.RequestException, OSError, ValueError):
         return None
 
 
@@ -173,7 +178,7 @@ def chained_build(n, port):
 
 
 def refresh_alive(chain=False, force=False):
-    path = os.path.join(BASE, "alive_chain.json" if chain else "alive.json")
+    path = data_path("alive_chain.json" if chain else "alive.json")
     if not force and os.path.exists(path) and time.time() - os.path.getmtime(path) < ALIVE_TTL:
         data = load_json(path, [])
         if data:
@@ -226,8 +231,9 @@ def pick_node(alive, origin, want_foreign):
         cfg = pn.build_config(n, port) if n else None
         if cfg is None:
             return None
-        path = os.path.join(BASE, f"node_{port}.json")
-        save_json(path, cfg)
+        path = data_path(f"node_{port}.json")
+        if not save_json(path, cfg):
+            return None
         p = subprocess.Popen([pn.XRAY, "run", "-c", path], stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, creationflags=pn.NO_WINDOW)
         keep = False
@@ -290,7 +296,7 @@ def start_dpi(strategy, port):
 
 
 HOST_LIMIT = 8
-URL_LINE = re.compile(r"^(?:\|\s*)*(https?://\S+)")
+URL_LINE = re.compile(r"^(?:\|\s*)*(https?://\S+)", re.I)
 
 
 def hosts_from_urls(text, limit=HOST_LIMIT):
@@ -327,8 +333,10 @@ def hosts_pass(proxy, hosts):
     """Хосты из {хост: образец адреса}, ответившие через proxy (любой HTTP-код = доступен).
     Одна неудача это шум (TTL-стратегии зависят от IP и маршрута, сайт может ответить медленно): нужны две подряд."""
     items = list(hosts.items())
+    if not items:
+        return set()
     t = 6 if proxy else 4
-    with ThreadPoolExecutor(max(len(items), 1)) as ex:
+    with ThreadPoolExecutor(len(items)) as ex:
         good = list(ex.map(lambda hu: any(probe_origin(hu[1], proxy, t) is not None for _ in range(2)), items))
     return {h for (h, _), g in zip(items, good) if g}
 
@@ -340,7 +348,7 @@ def bad_hosts(hosts, proxy):
 
 def gdl_hosts(ctx, proxy, flag):
     """Хосты из вывода gallery-dl с ключом flag (-g: адреса страницы; -G --child-range 1-3: реальные файлы первых трёх)."""
-    cmd = [sys.executable, "-m", "gallery_dl", "--http-timeout", "25" if proxy else "8", "-R", "1"] + flag
+    cmd = engine_command("gallery_dl") + ["--http-timeout", "25" if proxy else "8", "-R", "1"] + flag
     if proxy:
         cmd += ["--proxy", proxy]
     try:
@@ -349,8 +357,9 @@ def gdl_hosts(ctx, proxy, flag):
                            env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))
     except (OSError, subprocess.TimeoutExpired):
         return {}
-    if flag == ["-g"] and url_list(r.stdout):  # список элементов пригодится окну без повторного запроса
+    if r.returncode == 0 and flag == ["-g"] and url_list(r.stdout):
         ctx["g_text"] = r.stdout
+        ctx["g_proxy"] = proxy
     return hosts_from_urls(r.stdout, HOST_LIMIT)
 
 
@@ -361,6 +370,8 @@ def find_strategy(domain, origin, hosts=None, miss_out=None):
     cache = load_json(DPI_CACHE, {})
     saved = cache.get(domain)
     last = cache.get("*")  # последняя удачная стратегия для любого домена
+    saved = saved if saved in STRATEGIES else None
+    last = last if last in STRATEGIES else None
     reuse = False
     if saved:
         p = start_dpi(saved, DPI_PORT)
@@ -372,8 +383,8 @@ def find_strategy(domain, origin, hosts=None, miss_out=None):
                     log(f"стратегия из кэша: {saved}")
                     if miss_out is not None:
                         miss_out[:] = []
-                    cache["*"] = saved
-                    save_json(DPI_CACHE, cache)
+                    if last != saved:
+                        update_json(DPI_CACHE, {"*": saved})
                     return p, saved, code, DPI_PORT
                 log(f"стратегия из кэша не открывает: {', '.join(miss)}")
                 reuse = True
@@ -412,9 +423,7 @@ def find_strategy(domain, origin, hosts=None, miss_out=None):
         if r is not best:
             r["p"].kill()
             r["p"].wait()
-    cache[domain] = best["s"]
-    cache["*"] = best["s"]
-    save_json(DPI_CACHE, cache)
+    update_json(DPI_CACHE, {domain: best["s"], "*": best["s"]})
     log(f"стратегия: {best['s']} (подошло {len(res)} из {len(cands)})")
     if miss_out is not None:
         miss_out[:] = miss
@@ -423,7 +432,33 @@ def find_strategy(domain, origin, hosts=None, miss_out=None):
     return best["p"], best["s"], best["code"], best["port"]
 
 
+_IMAGE_EXTENSIONS = (".jpeg", ".jpg", ".gif", ".png", ".webp", ".avif")
+_AUDIO_EXTENSIONS = (".mp3", ".flac", ".m4a", ".wav", ".ogg", ".opus", ".aac", ".aiff", ".mka", ".wma", ".oga")
+_VIDEO_EXTENSIONS = (".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".flv")
+_MEDIA_EXTENSIONS = _VIDEO_EXTENSIONS + _AUDIO_EXTENSIONS
+
+
+def direct_image(url):
+    """Некоторые страницы галерей тоже заканчиваются на .jpg. Решает сам gallery-dl."""
+    if not urlsplit(url).path.lower().endswith(_IMAGE_EXTENSIONS):
+        return False
+    try:
+        from gallery_dl import extractor
+        match = extractor.find(url)
+        return getattr(match, "category", None) == "directlink" and match.url == url
+    except Exception:
+        # Обновляемый модуль может поменять API. Оставляем обычный путь через CLI.
+        return False
+
+
 def pick_tool(url):
+    # Оба движка принимают прямые ссылки. Для медиапотока нужны настройки yt-dlp;
+    # для картинки достаточно gallery-dl. Не импортируем тысячи экстракторов.
+    ext = os.path.splitext(urlsplit(url).path)[1].lower()
+    if ext in _MEDIA_EXTENSIONS:
+        return "yt", True, False
+    if ext in _IMAGE_EXTENSIONS:
+        return "gallery", False, True
     yt = gd = False
     try:
         from yt_dlp.extractor import gen_extractor_classes
@@ -442,22 +477,26 @@ def build_cmd(tool, url, proxy, audio, cover, quality, info=False, playlist=Fals
     t = "25" if proxy else "8"
     r = "3" if proxy else "1"
     if tool == "yt":
+        # У yt-dlp пустая строка явно отключает системный прокси.
+        route = ["--proxy", proxy or ""]
         if info:
-            cmd = [sys.executable, "-m", "yt_dlp", "--no-colors", "-J", "--flat-playlist", "--no-playlist",
+            cmd = engine_command("yt_dlp") + ["-J", "--flat-playlist", "--no-playlist",
                    "--socket-timeout", t, "--retries", r, "--extractor-retries", r]
-            if proxy:
-                cmd += ["--proxy", proxy]
-            return cmd + [url]
-        root = os.path.join(DOWNLOADS, "audio" if audio else "video")
+            return cmd + route + [url]
+        # -o — шаблон yt-dlp. Знак процента в имени самой папки должен остаться буквальным.
+        root = os.path.join(DOWNLOADS, "audio" if audio else "video").replace("%", "%%")
         if playlist:
             out = os.path.join(root, "%(playlist_title)s", "%(playlist_index)03d - %(title)s [%(id)s].%(ext)s")
         else:
             out = os.path.join(root, "%(title)s [%(id)s].%(ext)s")
-        cmd = [sys.executable, "-m", "yt_dlp", "--no-colors", "--newline", "--progress-delta", "1",
+        cmd = engine_command("yt_dlp") + ["--newline", "--progress-delta", "1",
                "--ffmpeg-location", BIN, "-o", out, "-N", "4",
                "--abort-on-unavailable-fragments",  # иначе недостающие куски молча пропускаются, файл выходит обрезанным
-               "--yes-playlist" if playlist else "--no-playlist",
                "--socket-timeout", t, "--retries", r, "--extractor-retries", r]
+        cmd += route
+        # --no-playlist выбирает один ролик только у адресов вида «ролик + плейлист».
+        # У ссылки на сам список без --playlist-items движок скачает всё.
+        cmd += ["--yes-playlist"] if playlist else ["--no-playlist", "--playlist-items", "1"]
         if chunk and not audio:
             cmd += ["--http-chunk-size", "10M"]  # против ограничения скорости на одно соединение
         if force:
@@ -465,16 +504,15 @@ def build_cmd(tool, url, proxy, audio, cover, quality, info=False, playlist=Fals
         if playlist:  # повторная загрузка того же плейлиста докачивает только новое
             cmd += ["--download-archive", os.path.join(DOWNLOADS, "archive_audio.txt" if audio else "archive_video.txt")]
         if audio:
-            cmd += ["-f", "ba/b", "-x", "--audio-format", audio, "--audio-quality", "0", "--embed-metadata"]
+            cmd += ["-f", "ba/b", "-x", "--audio-format", audio, "--audio-quality", "0"]
+            if audio != "best" or not urlsplit(url).path.lower().endswith(_AUDIO_EXTENSIONS):
+                cmd += ["--embed-metadata"]  # в исходном аудиофайле оставляем его собственные теги
             if cover and audio in ("mp3", "m4a"):
                 cmd += ["--embed-thumbnail"]
         elif quality != "best":
             cmd += ["-S", f"res:{quality},ext:mp4:m4a"]
-        extra = os.environ.get("ROUTEDL_YT_EXTRA")  # только для диагностики: доп. ключи yt-dlp (последний выигрывает)
-        if extra:
-            cmd += extra.split()
     else:
-        cmd = [sys.executable, "-m", "gallery_dl", "--http-timeout", t, "-R", r]
+        cmd = engine_command("gallery_dl") + ["--http-timeout", t, "-R", r]
         cmd += ["-G"] if info else ["-d", os.path.join(DOWNLOADS, "gallery")]
         if select and not info:
             cmd += select
@@ -483,98 +521,84 @@ def build_cmd(tool, url, proxy, audio, cover, quality, info=False, playlist=Fals
         if events and not info:  # итог по событиям gallery-dl (см. finish_gallery)
             for ev_name, ev_tag in EVENT_TAGS.items():
                 cmd += ["--Print-to-file", f"{ev_name}:{ev_tag}|{{_path}}", events]
-    if proxy:
-        cmd += ["--proxy", proxy]
+        if proxy:
+            cmd += ["--proxy", proxy]
     return cmd + [url]
 
 
 def kill_tree(p):
     """Убивает процесс вместе с дочерними (yt-dlp запускает ffmpeg: без этого он остаётся сиротой и держит файлы)."""
+    if p.poll() is not None:
+        return
     if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, creationflags=pn.NO_WINDOW)
-    else:
+        try:
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True,
+                           creationflags=pn.NO_WINDOW, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if p.poll() is None:
         p.kill()
 
 
 def run(cmd, tool, first=None, skip_json=False, events=None, progress=None):
-    prog = None if progress is None else {"done": 0, "of": progress.get("of"), "t": time.monotonic()}
+    """Запуск движка. Полный вывод нужен для метаданных, для загрузки хватит хвоста лога."""
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                         encoding="utf-8", errors="replace", env=env)
-    stall = 180 if tool == "gallery" else 150
-    state = {"last": time.monotonic(), "killed": False, "seen": False, "limit": stall, "post": False}
+    env["PATH"] = BIN + os.pathsep + env.get("PATH", "")
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          encoding="utf-8", errors="replace", env=env, creationflags=pn.NO_WINDOW) as p:
+        with Watchdog(p, kill_tree, first=first, stall=180 if tool == "gallery" else 150,
+                      post_stall=POST_STALL, events=events) as watch:
+            emit_event("download_started", tool=tool)
+            text, files, storm = _read_output(p, watch, tool, first, skip_json, progress)
+            p.wait()
+    if storm or watch.timed_out:
+        reason = ("сетевые ошибки на каждом файле" if storm else f"нет прогресса {watch.timed_out} с")
+        msg = f"ERROR: stalled, timed out: {reason}, " + ("маршрут прерван" if storm else "загрузка прервана")
+        print(msg)
+        emit_event("completed", rc=1, files=files, error="storm" if storm else "stalled")
+        return 1, text + "\n" + msg, files
+    emit_event("completed", rc=p.returncode, files=files)
+    return p.returncode, text, files
 
-    def watchdog():
-        while p.poll() is None:
-            time.sleep(2)
-            if events:  # событие A или S это прогресс, даже если gallery-dl не печатает пути
-                done = count_done(events)
-                if done != state.get("ev_done", 0):
-                    state["ev_done"] = done
-                    state["last"] = time.monotonic()
-                    state["seen"] = True
-            limit = POST_STALL if state["post"] else (stall if (state["seen"] or not first) else first)
-            if time.monotonic() - state["last"] > limit:
-                state["killed"] = True
-                state["limit"] = limit
-                kill_tree(p)
-                return
 
-    threading.Thread(target=watchdog, daemon=True).start()
-    emit_event("download_started", tool=tool)  # 6: структурированное событие начала
-    lines, files = [], 0
-    progress_re = re.compile(r"^\[download\]\s+(\d+(?:\.\d+)?)%\s+of\s+~?([\d.]+\s*\w+)\s+at\s+([\d.]+\s*\w+/s)(?:\s+ETA\s+(\d+:\d+))?")
+def _read_output(p, watch, tool, first, skip_json, progress):
+    lines = [] if tool == "info" else OutputTail()
+    gui = os.environ.get("ROUTEDL_GUI") == "1"
+    files = errors = done = 0
+    last_report = time.monotonic()
+    storm = False
     for line in p.stdout:
-        if not (skip_json and line.startswith(("{", "http", "| "))):
+        fields = progress_fields(line) if tool == "yt" else None
+        if not (gui and fields) and not (skip_json and line.startswith(("{", "http", "| "))):
             print(line, end="")
-        lines.append(line)
-        if tool != "gallery":  # 6/9.8: структурированный прогресс yt-dlp для GUI
-            pm = progress_re.match(line.strip())
-            if pm:
-                emit_event("progress", percent=float(pm.group(1)), total=pm.group(2),
-                           speed=pm.group(3), eta=pm.group(4))
-        if prog is not None and URL_LINE.match(line.strip()):  # прогресс получения списка: не чаще раза в секунду
-            prog["done"] += 1
-            if time.monotonic() - prog["t"] >= 1:
-                prog["t"] = time.monotonic()
-                print("[RouteDL-PROGRESS] " + json.dumps({"done": prog["done"], "of": prog["of"]}), flush=True)
+        if fields:
+            emit_event("progress", **fields)
+        else:
+            lines.append(line)
+        if progress is not None and URL_LINE.match(line.strip()):
+            done += 1
+            if time.monotonic() - last_report >= 1:
+                last_report = time.monotonic()
+                print("[RouteDL-PROGRESS] " + json.dumps({"done": done, "of": progress.get("of")}), flush=True)
         if line.startswith(POST_MARKS):
-            state["post"] = True
+            watch.post = True
         elif line.startswith(("[download]", "[info]")):
-            state["post"] = False
+            watch.post = False
         if line.startswith("[info]") and "preview" in line:
             print("[RouteDL] предупреждение: сайт отдаёт только 30-секундный фрагмент этого трека "
                   "(полная запись платная или закрытая)", flush=True)
         is_file = bool(FILE_RE.match(line))
         files += is_file
         if tool == "gallery" and first is not None and "][error]" in line.lower() and NET_RE.search(line):
-            state["errs"] = state.get("errs", 0) + 1  # сетевой шторм: все файлы падают, ждать 180 с незачем
-            if net_storm(state["errs"], files):
-                state["storm"] = True
+            errors += 1
+            if net_storm(errors, files):
+                storm = True
                 kill_tree(p)
                 break
-        if tool == "gallery":
-            progress = is_file or line.startswith("# ")
-        else:
-            progress = line.startswith("[download]")
-        if progress:
-            state["seen"] = True
-        if tool != "gallery" or progress:
-            state["last"] = time.monotonic()
-    p.wait()
-    text = "".join(lines)
-    if state.get("storm"):
-        msg = "ERROR: stalled, timed out: сетевые ошибки на каждом файле, маршрут прерван"
-        print(msg)
-        emit_event("completed", rc=1, files=files, error="storm")  # 6
-        return 1, text + "\n" + msg, files
-    if state["killed"]:
-        msg = f"ERROR: stalled, timed out: нет прогресса {state['limit']} с, загрузка прервана"
-        print(msg)
-        emit_event("completed", rc=1, files=files, error="stalled")  # 6
-        return 1, text + "\n" + msg, files
-    emit_event("completed", rc=p.returncode, files=files)  # 6
-    return p.returncode, text, files
+        advanced = (is_file or line.startswith("# ")) if tool == "gallery" else line.startswith("[download]")
+        if tool != "gallery" or advanced:
+            watch.touch(advanced)
+    return ("".join(lines) if tool == "info" else lines.text()), files, storm
 
 
 EVENT_DIR = os.path.join(tempfile.gettempdir(), "routedl_events")
@@ -681,11 +705,7 @@ def result_exit(res, selected):
 
 def count_done(path):
     """Сколько итоговых событий A/S уже записано (для сторожевого таймера: prepare прогрессом не считается)."""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return sum(1 for line in f if line.startswith(("A|", "S|")))
-    except OSError:
-        return 0
+    return EventCounter(path).read()
 
 
 def fresh_events(cmd, old, ctx):
@@ -729,7 +749,7 @@ NAMES_PROBE_TIMEOUT = 300
 
 
 def plan_key(url):
-    """Ключ кэша плана имён (P3 заменит его подписью списка)."""
+    """По URL ищем план, совпадение проверяем по подписи списка при её наличии."""
     return "u:" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:12]
 
 
@@ -738,13 +758,14 @@ def probe_names(ctx, proxy):
     Каталог пустой и временный: уже скачанные файлы не превращают события «after» в «skip»."""
     ev = new_event_log(EVENT_DIR)
     tmp = tempfile.mkdtemp(prefix="routedl_probe_")
-    cmd = [sys.executable, "-m", "gallery_dl", "--http-timeout", "25" if proxy else "8", "-R", "3" if proxy else "1",
+    cmd = engine_command("gallery_dl") + ["--http-timeout", "25" if proxy else "8", "-R", "3" if proxy else "1",
            "-d", tmp, "--print-to-file", nm.PROBE_EVENT, ev]
     if proxy:
         cmd += ["--proxy", proxy]
     try:
         try:
-            r = subprocess.run(cmd + [ctx["url"]], capture_output=True, text=True, encoding="utf-8", errors="replace",
+            # Данные идут в файл событий; stdout не нужен даже для большой галереи.
+            r = subprocess.run(cmd + [ctx["url"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                timeout=NAMES_PROBE_TIMEOUT, creationflags=pn.NO_WINDOW,
                                env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))
         except (OSError, subprocess.TimeoutExpired):
@@ -765,13 +786,24 @@ def probe_names(ctx, proxy):
 
 def names_plan(ctx, proxy):
     """План имён галереи: из кэша (сутки) или холостым проходом. Неудача не кэшируется."""
+    if ctx.get("direct_image"):
+        return nm.make_plan([])  # в одном файле нет совпадений имён
     if ctx.get("names_plan") is not None:
         return ctx["names_plan"]
     key = plan_key(ctx["url"])
-    plan = nm.cache_get(NAMES_CACHE_DIR, key)
+    sig = ctx.get("expect_sig")
+    if ctx.get("info") and ctx.get("info_text"):
+        info = gallery_info(ctx.get("entries_text", ""), ctx["info_text"])
+        sig = info.get("sig")
+        ctx["gallery_info"] = info
+    plan = None if ctx.get("refresh") else nm.cache_get(NAMES_CACHE_DIR, key)
+    if plan is not None and (not nm.valid_plan(plan) or sig and plan.get("sig") != sig):
+        plan = None
     if plan is None:
         plan = probe_names(ctx, proxy)
         if plan is not None:
+            if sig:
+                plan["sig"] = sig
             try:
                 nm.cache_put(NAMES_CACHE_DIR, key, plan)
             except OSError:
@@ -799,6 +831,8 @@ def names_setup(ctx, proxy):
 def list_sig(ctx, proxy, first):
     """Подпись текущего списка галереи в режиме ожидаемой подписи: (подпись, rc, текст).
     Полным считается только список при коде 0 (оборванный список выглядит целым). Пустой список даёт подпись ""."""
+    if ctx.get("direct_image"):
+        return sg.make_sig("r", [ctx["url"]]), 0, ctx["url"]
     mode = ctx["sig_mode"]
     cmd = build_cmd("gallery", ctx["url"], proxy, None, False, ctx["quality"], info=True)
     if mode == "c":
@@ -813,13 +847,34 @@ def list_sig(ctx, proxy, first):
 def run_job(ctx, proxy):
     first = None if ctx.get("final") else FIRST_STALL
     if ctx["info"]:
+        if ctx.get("direct_image"):
+            # У directlink списки -g и -G состоят из исходной ссылки. Получать их
+            # и правила имён тремя дополнительными запусками gallery-dl не нужно.
+            status = probe_origin(ctx["url"], proxy, 8 if proxy else 4, follow=True)
+            if status is None or not 200 <= status < 300 or status in (204, 205):
+                error = f"ERROR: HTTP Error {status}" if status else "ERROR: unable to connect"
+                print(error, flush=True)
+                return 1, error
+            ctx["gallery_info"] = gallery_info(ctx["url"], ctx["url"])
+            return 0, ""
         cmd = build_cmd(ctx["tool"], ctx["url"], proxy, None, False, ctx["quality"], info=True)
         prog = None
         if ctx["tool"] == "gallery":  # сначала короткий запрос: элементы страницы (число для прогресса и подпись), затем файлы
-            ctx["entries_text"] = ctx.get("g_text") or run([x if x != "-G" else "-g" for x in cmd], "info", first, skip_json=True)[1]
+            entries = ctx.get("g_text") if ctx.get("g_proxy") == proxy else None
+            if not entries:
+                status, entries, _ = run(["-g" if x == "-G" else x for x in cmd], "info", first, skip_json=True)
+                if status:
+                    entries = ""  # оборванный список нельзя использовать для выбора по номерам
+            ctx["entries_text"] = entries
             prog = {"of": len(url_list(ctx["entries_text"])) or None}
         rc, text, files = run(cmd, "info", first, skip_json=True, progress=prog)
         ctx["info_text"] = text
+        if ctx["tool"] == "yt" and rc == 0:
+            ctx["media_info"] = summarize_info(text)
+            if ctx["media_info"] is None:
+                error = "ERROR: yt-dlp returned no usable metadata"
+                print(error, flush=True)
+                return 1, error
         if ctx["tool"] == "gallery" and rc == 0:
             names_plan(ctx, proxy)  # план имён для --info; кэш общий с загрузкой
         return rc, text
@@ -853,13 +908,13 @@ def run_job(ctx, proxy):
                         playlist=ctx["playlist"], chunk=False, force=True)
         rc, text, files = run(cmd, ctx["tool"], first)
     passes = 1
-    while rc != 0 and ctx["tool"] == "gallery" and files > 0 and passes < 3 \
-            and "Failed to download" in text:
+    while (rc != 0 and ctx["tool"] == "gallery" and files > 0 and passes < 3
+           and "Failed to download" in text and failure_kind(text) not in ("stop_http", "unavailable", "disk")):
         passes += 1
         log(f"докачка пропущенных файлов (проход {passes})")
         cmd, ev = fresh_events(cmd, ev, ctx)
         rc, text, files = run(cmd, ctx["tool"], first, events=ev)
-    if rc != 0 and ctx["tool"] == "yt" and ctx.get("final") and NET_RE.search(err_lines(text)):
+    if rc != 0 and ctx["tool"] == "yt" and ctx.get("final") and failure_kind(text) == "net":
         log("последний маршрут не справился: повторяю осторожно (1 поток, таймаут 30 с)")
         gentle = cmd[:-1] + ["-N", "1", "--socket-timeout", "30", "--retries", "3", "--extractor-retries", "3"] + cmd[-1:]
         rc, text, files = run(gentle, ctx["tool"], first)
@@ -875,7 +930,7 @@ def run_job(ctx, proxy):
 def hosts_ok(ctx, proxy):
     """Галерея: открываются ли на этом маршруте хосты страницы и реальных файлов. Хосты ищутся один раз за прогон.
     Пустой результат поиска значит «неизвестно», а не «хостов нет»."""
-    if ctx["tool"] != "gallery":
+    if ctx["tool"] != "gallery" or ctx.get("direct_image"):
         return True
     can = bool(ctx.get("url"))
     if can and "hosts" not in ctx:
@@ -885,9 +940,11 @@ def hosts_ok(ctx, proxy):
     bad = bad_hosts(ctx.get("hosts") or {}, proxy)
     if not bad and can and ctx.get("hosts") and not ctx.get("media_done"):
         ctx["media_done"] = True
+        checked = ctx["hosts"].copy()
         ctx["hosts"].update(gdl_hosts(ctx, proxy, ["-G", "--child-range", "1-3"]))
         ctx["hosts"] = dict(list(ctx["hosts"].items())[:HOST_LIMIT])
-        bad = bad_hosts(ctx["hosts"], proxy)
+        # Пробы с тем же адресом только что успешно завершились.
+        bad = bad_hosts({h: u for h, u in ctx["hosts"].items() if checked.get(h) != u}, proxy)
     ctx["bad_hosts"] = bad
     return not bad
 
@@ -895,6 +952,8 @@ def hosts_ok(ctx, proxy):
 def discover_via(ctx, proxy):
     """Через найденный обход добирает хосты, которых ещё не знаем.
     True, если среди новых есть неоткрывшиеся (тогда нужен повторный подбор стратегии)."""
+    if ctx.get("direct_image"):
+        return False
     fresh = "hosts" not in ctx
     if fresh:
         found = gdl_hosts(ctx, proxy, ["-g"])
@@ -911,7 +970,12 @@ def discover_via(ctx, proxy):
 
 
 def rung_direct(ctx):
-    if probe_origin(ctx["origin"], None, 4) is None:
+    # Для прямой ссылки движок уже обратится к файлу. У CDN корень сайта
+    # может быть недоступен даже при рабочем адресе медиа.
+    direct_file = ctx.get("direct_image") or (
+        ctx["tool"] == "yt" and urlsplit(ctx.get("url", "")).path.lower().endswith(_MEDIA_EXTENSIONS)
+    )
+    if not direct_file and probe_origin(ctx["origin"], None, 4) is None:
         log("напрямую: нет соединения с сайтом")
         return "skip", None, None
     if not hosts_ok(ctx, None):
@@ -1009,13 +1073,13 @@ def ladder(seq, start, ctx):
             ctx["chain"] = ctx["force_chain"] or net_blocked or ctx["cached_chain"]
         t_rung = time.monotonic()
         st, rc, text = RUNGS[step](ctx)
-        errs = err_lines(text or "")
-        why = (None if not rc else "disk" if DISK_RE.search(errs) else "http" if HTTP_RE.search(errs)
-               else "net" if NET_RE.search(errs) else "other")
+        # Успешный --info бывает большим: разбор ошибок нужен только при сбое.
+        why = failure_kind(text or "") if rc else None
+        trace_error = {"stop_http": "http", "unavailable": "other"}.get(why, why)
         ctx["trace"].append({"rung": step, "status": st, "rc": rc, "sec": round(time.monotonic() - t_rung, 1),
                              "strategy": ctx.pop("strategy", None),
                              "chain": ctx["chain"] if step == "proxy" else None,
-                             "cc": ctx.pop("cc", None), "err": why})
+                             "cc": ctx.pop("cc", None), "err": trace_error})
         if st == "skip":
             if step == "direct":
                 net_blocked = True
@@ -1023,14 +1087,15 @@ def ladder(seq, start, ctx):
             continue
         if rc == 0:
             return 0, step, (ctx["chain"] if step == "proxy" else False)
-        if DISK_RE.search(errs):
+        if why == "disk":
             log("закончилось место на диске: освободите место и повторите (скачанное сохранится)")
             return 5, step, False
-        if PERM_RE.search(errs):
+        if why in ("stop_http", "unavailable"):
             ctx["perm"] = True
-            log("ролик недоступен на самом сайте: смена маршрута не поможет")
+            if why == "unavailable":
+                log("ролик недоступен на самом сайте: смена маршрута не поможет")
             return rc, step, False
-        if HTTP_RE.search(errs):
+        if why == "http":
             ctx["want_foreign"] = True
             if "proxy" in seq and step != "proxy":
                 log("сайт отказал по IP или стране, пробую узлы")
@@ -1039,7 +1104,7 @@ def ladder(seq, start, ctx):
             if "proxy" not in seq:
                 log("сайт отказал по IP или стране; резервные узлы выключены (включаются флагом --nodes)")
             return rc, step, False
-        if NET_RE.search(errs) and i + 1 < len(seq):
+        if why == "net" and i + 1 < len(seq):
             if step == "direct":
                 net_blocked = True
             i += 1
@@ -1055,26 +1120,37 @@ def summarize_info(text):
         if line.startswith("{"):
             try:
                 data = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             break
     if not isinstance(data, dict):
         return None
     out = {"tool": "yt", "title": data.get("title"),
            "uploader": data.get("uploader") or data.get("channel"), "duration": data.get("duration")}
-    if data.get("_type") == "playlist":
-        entries = data.get("entries") or []
-        out["playlist"] = {"count": data.get("playlist_count") or len(entries)}
+    if data.get("_type") in ("playlist", "multi_video"):
+        entries = data.get("entries")
+        count = data.get("playlist_count")
+        if type(count) is not int or count < 1:
+            count = len(entries) if isinstance(entries, list) else 0
+        out["playlist"] = {"count": count}
         return out
-    fmts = data.get("formats") or []
-    out["heights"] = sorted({f["height"] for f in fmts
-                             if f.get("height") and f.get("vcodec") not in (None, "none")}, reverse=True)
-    has_audio = [f for f in fmts if f.get("acodec") not in (None, "none")]
-    pool = [f for f in has_audio if f.get("vcodec") in (None, "none")] or has_audio
+    raw_formats = data.get("formats")
+    fmts = [f for f in raw_formats if isinstance(f, dict)] if isinstance(raw_formats, list) else [data]
+    # У прямых ссылок yt-dlp часто знает тип потока, но не кодек. В частности,
+    # WAV, OGG и M4A приходят с vcodec=none, audio_ext и без acodec.
+    video = [f for f in fmts if f.get("vcodec") != "none" and
+             (f.get("vcodec") or f.get("video_ext") not in (None, "none") or type(f.get("height")) is int)]
+    out["has_video"] = bool(video)
+    out["heights"] = sorted({f["height"] for f in video if type(f.get("height")) is int and f["height"] > 0},
+                            reverse=True)
+    has_audio = [f for f in fmts if f.get("acodec") != "none" and
+                 (f.get("acodec") or f.get("audio_ext") not in (None, "none") or f.get("vcodec") == "none")]
+    pool = [f for f in has_audio if f.get("vcodec") == "none"] or has_audio
     if pool:
         best = pool[-1]  # то, что выберет yt-dlp для «ba/b»: последний в его порядке сортировки
-        out["audio"] = {"codec": (best.get("acodec") or "").split(".")[0],
-                        "abr": round(best.get("abr") or best.get("tbr") or 0), "ext": best.get("ext")}
+        out["audio"] = {"codec": str(best.get("acodec") or "").split(".")[0].lower(),
+                        "abr": round(number(best.get("abr") or best.get("tbr"), 0, 0, 10 ** 6)),
+                        "ext": best.get("ext") or best.get("audio_ext")}
     return out
 
 
@@ -1083,7 +1159,7 @@ def url_list(text):
     return [m.group(1) for m in (URL_LINE.match(l.strip()) for l in text.splitlines()) if m]
 
 
-def gallery_info(entries_text, files_text, limit=1000):
+def gallery_info(entries_text, files_text, limit=sel.MAX_ITEMS):
     """Контракт галереи для окна. entries = список -g (элементы страницы), files = список -G (реальные файлы).
     granularity "file": элементов столько же, сколько файлов, выбор по номерам возможен;
     иначе "all" (контейнер или недоступные элементы): только вся галерея.
@@ -1103,28 +1179,7 @@ def gallery_info(entries_text, files_text, limit=1000):
 def write_report(ctx, domain, rc, start):
     rec = {"time": datetime.now().strftime("%Y-%m-%d %H:%M"), "domain": domain, "tool": ctx["tool"],
            "ok": rc == 0, "rc": rc, "sec": round(time.monotonic() - T0), "start": start, "trace": ctx["trace"]}
-    try:
-        with open(REPORT, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        if os.path.getsize(REPORT) > 1024 * 1024:  # 12: ротация при превышении 1 МБ
-            rotate_report()
-    except OSError:
-        pass
-
-
-def rotate_report(max_lines=500):
-    """Оставляет в report.jsonl последние max_lines записей (12: нет неограниченного роста)."""
-    try:
-        with open(REPORT, encoding="utf-8") as f:
-            lines = f.readlines()
-        if len(lines) <= max_lines:
-            return
-        tmp = REPORT + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.writelines(lines[-max_lines:])
-        os.replace(tmp, REPORT)
-    except OSError:
-        pass
+    append_record(REPORT, rec, keep=500)
 
 
 def versions():
@@ -1140,47 +1195,23 @@ def versions():
 
 def report_salt():
     """Случайная соль установки (в routedl.json): без неё хеш короткого домена подбирается перебором за секунды."""
-    path = os.path.join(BASE, "routedl.json")
-    cfg = load_json(path, {})
-    if not isinstance(cfg, dict):
-        cfg = {}
-    if not cfg.get("salt"):
-        cfg["salt"] = os.urandom(8).hex()
-        save_json(path, cfg)
-    return cfg["salt"]
+    salt = load_cfg().get("salt")
+    if not salt:
+        salt = os.urandom(16).hex()
+        save_cfg(salt=salt)
+    return salt
 
 
 def print_report(redact, n=15):
-    from collections import deque
-    dq = deque(maxlen=n)  # 12: не читать весь файл, только последние n строк
-    try:
-        with open(REPORT, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    dq.append(json.loads(line))  # 12: повреждённая строка не обнуляет весь отчёт
-                except ValueError:
-                    continue
-    except OSError:
-        pass
-    rows = list(dq)
+    rows = read_records(REPORT, n, valid_record)
     if not rows:
         print("отчёт пуст: сначала выполните несколько загрузок")
         return
-    print(f"RouteDL: отчёт ({versions()}). Провайдер и ссылки не записываются; "
-          f"домены проверьте перед публикацией или используйте --redact")
-    for r in rows:
-        dom = "site-" + hashlib.sha1((report_salt() + r["domain"]).encode()).hexdigest()[:6] if redact else r["domain"]
-        steps = " → ".join(
-            f'{t["rung"]}:{t["status"]}'
-            + (f'[{t["strategy"]}]' if t.get("strategy") else "")
-            + (f'/{t["cc"]}' if t.get("cc") else "")
-            + (f'!{t["err"]}' if t.get("err") else "")
-            + f'({t["sec"]}с)' for t in r["trace"])
-        res = "OK" if r["ok"] else f'СБОЙ rc={r["rc"]}'
-        print(f'{r["time"]} | {dom} | {res} | {r["sec"]} с | старт: {r["start"] or "direct"} | {steps}')
+    salt = report_salt() if redact else None
+    hint = "Домены и время запуска скрыты." if redact else "Для публикации используйте --redact."
+    print(f"RouteDL {__version__}: отчёт ({versions()}). {hint}")
+    for row in rows:
+        print(format_record(row, salt, STRATEGIES))
 
 
 def net_ok(host=None):
@@ -1241,16 +1272,21 @@ def thumbs_info(ctx, res, step):
     Плоская: один вызов gallery-dl -j на маршруте, которым получены сведения. Маршрут «узлы» и любые сбои: поля нет."""
     if step not in ("direct", "dpi") or res.get("granularity") != "file":
         return
+    if ctx.get("direct_image"):
+        res["thumbs"] = [ctx["url"]]
+        return
     msgs, proxy, proc = [], None, None
     if res.get("select") == "range":
         if step == "dpi":
             strategy = load_json(DPI_CACHE, {}).get(ctx["domain"])
+            if strategy not in STRATEGIES:
+                return
             proc = start_dpi(strategy, DPI_PORT + 600) if strategy and os.path.exists(CIADPI) else None
             if not proc:
                 return
             proxy = f"socks5h://127.0.0.1:{DPI_PORT + 600}"
         try:
-            cmd = [sys.executable, "-m", "gallery_dl", "--http-timeout", "25" if proxy else "8", "-R", "1", "-j"]
+            cmd = engine_command("gallery_dl") + ["--http-timeout", "25" if proxy else "8", "-R", "1", "-j"]
             if proxy:
                 cmd += ["--proxy", proxy]
             try:
@@ -1275,7 +1311,7 @@ def thumbs_mode(url):
     proc, proxy, timeout = None, None, th.TIMEOUT_DIRECT
     if kind == "dpi":
         port = DPI_PORT + 600
-        proc = start_dpi(strategy, port) if os.path.exists(CIADPI) else None
+        proc = start_dpi(strategy, port) if strategy in STRATEGIES and os.path.exists(CIADPI) else None
         if proc:
             proxy, timeout = f"socks5h://127.0.0.1:{port}", th.TIMEOUT_DPI
         else:
@@ -1301,23 +1337,24 @@ def thumbs_mode(url):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("url", nargs="?")
-    ap.add_argument("--audio", choices=["best", "mp3", "flac", "wav", "m4a", "opus", "vorbis", "aac"])
-    ap.add_argument("--quality", choices=["best", "2160", "1440", "1080", "720", "480", "360", "240"],
-                    default="1080")
+    ap = argparse.ArgumentParser(description="RouteDL — загрузка видео, аудио и галерей по ссылке", allow_abbrev=False)
+    ap.add_argument("url", nargs="?", help="ссылка на страницу или файл (http/https)")
+    ap.add_argument("--version", action="version", version=f"RouteDL {__version__}")
+    ap.add_argument("--audio", choices=AUDIO_FORMATS, help="сохранить аудиодорожку в выбранном формате")
+    ap.add_argument("--quality", choices=QUALITIES, default="1080", help="предпочтительное разрешение (по умолчанию 1080)")
     ap.add_argument("--route", choices=["auto", "direct", "dpi", "proxy"], default="auto")
     ap.add_argument("--tool", choices=["auto", "yt", "gallery"], default="auto")
     ap.add_argument("--cover", action="store_true", help="встроить обложку (mp3/m4a)")
     ap.add_argument("--chain", action="store_true", help="узлы через DPI-обход (для --route proxy)")
     ap.add_argument("--refresh", action="store_true")
-    ap.add_argument("--nodes", action="store_true", help="разрешить резервные узлы (по умолчанию выключены)")
+    ap.add_argument("--nodes", action=argparse.BooleanOptionalAction, default=CFG.get("nodes") is True,
+                    help="разрешить резервные узлы (по умолчанию выключены)")
     ap.add_argument("--info", action="store_true", help="только получить сведения о ролике (для окна)")
     ap.add_argument("--playlist", action="store_true", help="скачать плейлист целиком (по умолчанию только ролик)")
     ap.add_argument("--report", action="store_true", help="показать последние запуски (маршруты, стратегии, тайминги)")
     ap.add_argument("--selftest", action="store_true", help="проверить сеть по нескольким сайтам (без загрузок)")
     ap.add_argument("--redact", action="store_true", help="с --report: скрыть названия сайтов")
-    ap.add_argument("--versions", action="store_true", help="показать версии движков и RouteDL (для окна, 10)")
+    ap.add_argument("--versions", action="store_true", help="показать версии движков и RouteDL")
     ap.add_argument("--select", help="галерея: номера файлов из списка --info, например 1-3,5")
     ap.add_argument("--expect-sig", help="галерея: подпись списка из --info (поле sig), нужна для --select; режим выбора берётся из префикса c: или r:")
     ap.add_argument("--with-thumbs", action="store_true", help="с --info: добавить адреса миниатюр галереи (поле thumbs)")
@@ -1334,8 +1371,9 @@ def main():
         return selftest()
     if not a.url:
         ap.error("нужна ссылка")
-    if not a.url.lower().startswith(("http://", "https://")):
-        ap.error("ссылка должна начинаться с http:// или https://")
+    a.url = normalize_url(a.url)
+    if not valid_url(a.url):
+        ap.error("нужна одна корректная ссылка http(s) без логина и пароля")
     if a.with_thumbs and not a.info:
         ap.error("--with-thumbs используется только вместе с --info")
     if a.thumbs:
@@ -1350,13 +1388,22 @@ def main():
         ap.error("--expect-sig используется только вместе с --select")
     if a.expect_sig is not None and not sg.valid_sig(a.expect_sig):
         ap.error("--expect-sig: формат c:0123456789ab или r:0123456789ab")
-    os.makedirs(DOWNLOADS, exist_ok=True)
-    free = shutil.disk_usage(DOWNLOADS).free
-    if not a.info and free < MIN_FREE:
-        log(f"мало места на диске: свободно {free / 2 ** 30:.1f} ГБ, нужно не меньше {MIN_FREE / 2 ** 30:.0f} ГБ")
-        return 5
+    if os.environ.get("ROUTEDL_FORCE_OFFLINE"):
+        log("нет подключения к интернету или не работает сеть")
+        return 3
+    if not a.info:
+        try:
+            os.makedirs(DOWNLOADS, exist_ok=True)
+            free = shutil.disk_usage(DOWNLOADS).free
+        except OSError:
+            log("папка загрузок недоступна: выберите другую папку")
+            return 4
+        if free < MIN_FREE:
+            log(f"мало места на диске: свободно {free / 2 ** 30:.1f} ГБ, нужно не меньше {MIN_FREE / 2 ** 30:.1f} ГБ")
+            return 5
 
-    host = (urlsplit(a.url).hostname or "").lower()
+    parsed = urlsplit(a.url)
+    host = parsed.hostname.lower()
     domain = host.removeprefix("www.")
     tool = a.tool
     if tool == "auto":
@@ -1365,6 +1412,8 @@ def main():
         if not tool:
             log("ни один движок не знает эту ссылку")
             return 2
+    if a.select and (tool != "gallery" or a.info):
+        ap.error("--select доступен только при загрузке галереи")
     if a.audio and tool != "yt":
         log("--audio работает только с yt-dlp, игнорирую")
         a.audio = None
@@ -1372,7 +1421,8 @@ def main():
         print('[RouteDL-INFO] {"tool": "gallery", "complete": false}', flush=True)
 
     ctx = {"tool": tool, "url": a.url, "audio": a.audio, "cover": a.cover, "quality": a.quality,
-           "domain": domain, "origin": f"https://{host}/", "refresh": a.refresh,
+           "domain": domain, "origin": f"{parsed.scheme}://{parsed.netloc}/", "refresh": a.refresh,
+           "direct_image": tool == "gallery" and direct_image(a.url),
            "force_chain": a.chain, "chain": a.chain, "cached_chain": False, "want_foreign": False,
            "trace": [], "strategy": None, "cc": None,
            "info": a.info, "playlist": a.playlist, "info_text": "",
@@ -1380,20 +1430,19 @@ def main():
            "expect_sig": a.expect_sig if a.select and tool == "gallery" else None,
            "sig_mode": sg.parse_sig(a.expect_sig)[0] if a.expect_sig else None}
 
-    if not net_ok(host):
-        log("нет подключения к интернету или не работает сеть (это не проблема программы)")
-        return 3
     if a.route == "auto":
-        seq = ["direct", "dpi"] + (["proxy"] if (a.nodes or CFG.get("nodes")) else [])
+        seq = ["direct", "dpi"] + (["proxy"] if a.nodes else [])
     else:
         seq = [a.route]
     cache = load_json(CACHE, {})
     entry = cache.get(domain)
-    cached = None
-    if a.route == "auto" and entry:
-        age = time.time() - entry.get("ts", 0)
-        if age < CACHE_TTL:
-            ctx["cached_chain"] = bool(entry.get("chain"))
+    cached, ts = None, 0
+    if a.route == "auto" and isinstance(entry, dict) and entry.get("route") in seq:
+        now = time.time()
+        ts = number(entry.get("ts"), 0, 0, now)
+        age = now - ts
+        if age < CACHE_TTL and not a.refresh:
+            ctx["cached_chain"] = entry.get("chain") is True
             if age < RECHECK:
                 cached = entry.get("route")
             else:
@@ -1403,16 +1452,20 @@ def main():
     rc, step, chain = ladder(seq, start, ctx)
     if rc not in (0, 5, 6) and start > 0 and not ctx.get("perm"):
         log("запомненный маршрут не сработал, начинаю с прямого")
-        cache.pop(domain, None)
         ctx["cached_chain"] = False
         rc, step, chain = ladder(seq, 0, ctx)
     if rc == 0 and a.route == "auto":
         if step == "direct":
-            cache.pop(domain, None)
+            if domain in cache:
+                update_json(CACHE, {}, remove=[domain])
         else:
-            ts = entry["ts"] if (cached and step == cached) else time.time()
-            cache[domain] = {"route": step, "chain": chain, "ts": ts}
-        save_json(CACHE, cache)
+            stamp = ts if cached and step == cached else time.time()
+            update_json(CACHE, {domain: {"route": step, "chain": chain, "ts": stamp}})
+    # Успешный запрос к самому сайту уже подтверждает связь. Общая диагностика
+    # нужна только если до запуска движка не дошёл ни один маршрут.
+    if step is None and rc and not net_ok(host):
+        log("нет подключения к интернету или не работает сеть")
+        rc = 3
     if not a.info and tool == "gallery":
         drop_log(ctx.pop("names_cfg", None))
         rc = finish_gallery(ctx, rc)
@@ -1421,9 +1474,9 @@ def main():
         elif ctx.get("sig_changed") == "after" and rc in (0, 7):
             log("галерея изменилась во время загрузки: проверьте файлы")
             rc = 6
-    if a.info and (rc == 0 or (tool == "gallery" and ctx.get("info_text"))):
-        res = (summarize_info(ctx.get("info_text", "")) if tool == "yt"
-               else gallery_info(ctx.get("entries_text", ""), ctx.get("info_text", "")))
+    if a.info and rc == 0:
+        res = (ctx.get("media_info") if tool == "yt"
+               else ctx.get("gallery_info") or gallery_info(ctx.get("entries_text", ""), ctx.get("info_text", "")))
         plan = ctx.get("names_plan")
         if tool == "gallery" and isinstance(res, dict):
             res["name_key"] = plan["key"] if plan else None
@@ -1433,7 +1486,7 @@ def main():
         if isinstance(res, dict):
             res["complete"] = True
         print("[RouteDL-INFO] " + json.dumps(res or {}, ensure_ascii=False), flush=True)
-    if step is None and rc != 0:
+    if step is None and rc not in (0, 3):
         log("сайт не открывается ни одним из маршрутов")
     elif rc not in (0, 5, 6) and ctx.get("bad_hosts") and not ctx.get("perm"):
         log(f"не получено; при проверке не открылись хосты: {', '.join(ctx['bad_hosts'])}")
@@ -1444,4 +1497,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.stdout is not None:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.exit(main())

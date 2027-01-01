@@ -1,16 +1,17 @@
 """Выбор файлов галереи: номера вида «1-3,5» (без Qt, тестируется отдельно). Индекс = позиция в списке, который вернул --info."""
 import re
 
-_VALID = re.compile(r"^\d+(-\d+)?(,\d+(-\d+)?)*$")
+MAX_ITEMS = 1000  # больший список --info отдаёт только в режиме «вся галерея»
+_VALID = re.compile(r"[0-9]{1,4}(?:-[0-9]{1,4})?(?:,[0-9]{1,4}(?:-[0-9]{1,4})?)*")
 
 
 def valid_select(s):
     """True для «1-3,5»: номера с единицы, в диапазоне начало не больше конца."""
-    if not _VALID.match(s or ""):
+    if not isinstance(s, str) or len(s) > MAX_ITEMS * 10 or not _VALID.fullmatch(s):
         return False
     for part in s.split(","):
         a, _, b = part.partition("-")
-        if int(a) < 1 or (b and int(b) < int(a)):
+        if not 1 <= int(a) <= int(b or a) <= MAX_ITEMS:
             return False
     return True
 
@@ -31,6 +32,8 @@ def compress_ranges(indices):
 
 def expand_select(s):
     """«1-3,5» -> [1, 2, 3, 5]: номера по возрастанию, без повторов."""
+    if not valid_select(s):
+        raise ValueError("invalid gallery selection")
     out = set()
     for part in s.split(","):
         a, _, b = part.partition("-")

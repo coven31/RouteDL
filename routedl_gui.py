@@ -401,6 +401,11 @@ class Window(QMainWindow):
         urow.addWidget(self.url, 1)
         urow.addWidget(self.go)
         lay.addLayout(urow)
+        self.env_note = TLabel()
+        self.env_note.setWordWrap(True)
+        self.env_note.setStyleSheet(f"color:{HINT_COLOR};")
+        self.env_note.hide()
+        lay.addWidget(self.env_note)
 
         self.retry = TButton("Повторить через резервные узлы…")
         self.retry.clicked.connect(self.retry_with_nodes)
@@ -1841,6 +1846,7 @@ class Window(QMainWindow):
         apply_theme(QApplication.instance(), self.dark)
         save_cfg(theme="dark" if self.dark else "light")
         self.pl_label.setStyleSheet(f"color:{HINT_COLOR};")
+        self.env_note.setStyleSheet(f"color:{HINT_COLOR};")
         self.bar.setStyleSheet(GREEN_BAR if self.bar.styleSheet() else "")
         for w in self.findChildren(QWidget):  # виджеты со своим стилем кэшируют палитру: перечитываем
             st = w.styleSheet()
@@ -1900,7 +1906,8 @@ class Window(QMainWindow):
         if not (shutil.which("deno") or os.path.exists(os.path.join(BASE, "bin", "deno.exe"))):
             notes.append("не найден Deno (нужен для YouTube)")
         if notes:
-            self.set_status("Внимание: " + "; ".join(notes), HINT_COLOR)
+            self.env_note.setText("Внимание: " + "; ".join(notes))
+        self.env_note.setVisible(bool(notes))
 
     def open_folder(self):
         base = downloads_dir()

@@ -11,6 +11,8 @@ import threading
 import time
 from urllib.parse import urljoin, urlsplit
 
+from routedl_gurl import valid_url
+
 PREFIX = "[RouteDL-THUMB] "
 MAX_BYTES = 2 * 2 ** 20  # лимит одного файла
 MAX_PARALLEL = 4
@@ -53,13 +55,9 @@ def _resolve(host):
 def check_url(url, resolve=None, allow_local=False):
     """None, если адрес можно запрашивать; иначе причина: «blocked» (схема, хост, непубличный адрес) или «net» (имя не разрешилось).
     Проверка по локальному разрешению имён: прокси может разрешить имя иначе, а между проверкой и соединением остаётся окно подмены."""
-    try:
-        parts = urlsplit(url)
-        host = parts.hostname
-    except ValueError:
+    if not valid_url(url):
         return "blocked"
-    if parts.scheme not in ("http", "https") or not host:
-        return "blocked"
+    host = urlsplit(url).hostname
     if allow_local:
         return None
     try:
@@ -86,7 +84,7 @@ def parse_j(text):
             return []
         try:
             data = dec.raw_decode(text[pos:])[0]
-        except ValueError:
+        except (ValueError, RecursionError):
             pos += 1
     out = []
     if isinstance(data, list):
@@ -131,7 +129,7 @@ def choose_route(cache, dpi_cache, domain, now, ttl=ROUTE_TTL):
     if not isinstance(entry, dict) or entry.get("route") not in ("dpi", "proxy"):
         return "direct", None
     ts = entry.get("ts")
-    if not isinstance(ts, (int, float)) or now - ts >= ttl:
+    if type(ts) not in (int, float) or not 0 <= now - ts < ttl:
         return "direct", None
     if entry["route"] == "proxy":
         return "off", "route"
@@ -209,8 +207,11 @@ def fetch_thumb(url, referer, out_dir, proxy=None, timeout=TIMEOUT_DIRECT, max_b
     os.makedirs(out_dir, exist_ok=True)
     part = os.path.join(out_dir, f"{os.getpid()}_{next(_names)}_{time.time_ns()}.part")
     headers = {"User-Agent": UA, "Accept": "image/*,*/*;q=0.5"}
-    if referer:
-        headers["Referer"] = referer
+    if valid_url(referer):
+        # Картинка может храниться на другом сайте. Параметры страницы и
+        # фрагмент не нужны для Referer, а в них бывает личная информация.
+        clean = urlsplit(referer)._replace(query="", fragment="").geturl()
+        headers["Referer"] = requests.utils.requote_uri(clean)
     deadline = time.monotonic() + timeout * 4  # 4.10: монотонные часы для таймаута
     resp = None
     try:
@@ -294,6 +295,7 @@ class ThumbService:
         self.lock = threading.RLock()
         self.pending = collections.OrderedDict()
         self.running = {}
+        self.active = set()  # ранняя отмена и повтор одного индекса ещё занимают два слота
         self.closed = False
         self.ids = itertools.count(1)
         self.idle = threading.Condition(self.lock)
@@ -345,9 +347,10 @@ class ThumbService:
         for i in [i for i, j in self.pending.items() if self.fuse.tripped(j.host)]:
             self.emit({"i": i, "ok": False, "why": "host"})
             del self.pending[i]
-        while self.pending and len(self.running) < self.max:
+        while self.pending and len(self.active) < self.max:
             i, job = self.pending.popitem(last=False)
             self.running[i] = job
+            self.active.add(job)
             threading.Thread(target=self._work, args=(job,), daemon=True).start()
         self._notify()
 
@@ -358,11 +361,12 @@ class ThumbService:
             diag(f"thumb: {type(e).__name__}")
             res = {"ok": False, "why": "net"}
         with self.lock:
+            self.active.discard(job)
             live = self.running.get(job.i) is job
             if live:
                 del self.running[job.i]
             why = res.get("why")
-            if why != "cancel":
+            if live and not job.cancel.is_set() and why != "cancel":
                 if res.get("ok") or why in ("http", "size", "type"):
                     self.fuse.ok(job.host)
                 elif why == "net":
@@ -379,7 +383,7 @@ class ThumbService:
     def wait_idle(self, timeout=5.0):
         end = time.monotonic() + timeout
         with self.idle:
-            while self.pending or self.running:
+            while self.pending or self.active:
                 left = end - time.monotonic()
                 if left <= 0:
                     return False

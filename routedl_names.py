@@ -5,8 +5,12 @@ Windows) образуют группу. Для группы берётся кл�
 членов. Правило extractor.filename переименовывает ВСЕХ членов групп; остальные элементы остаются с обычными именами."""
 import hashlib
 import json
+import math
 import os
+import re
 import time
+
+from routedl_storage import load_json, save_json
 
 KEYS = ("token", "id", "hash", "md5")
 PROBE_EVENT = "after:A|{_path}|{token}|{id}|{hash}|{md5}"
@@ -48,7 +52,8 @@ def pick_key(entries, groups, order=KEYS):
         good = True
         for g in groups:
             vals = [entries[i]["keys"].get(k) for i in g]
-            if not all(_ok(v) for v in vals) or len(set(vals)) != len(vals):
+            # В Windows имена с разным регистром обычно указывают на один файл.
+            if not all(_ok(v) for v in vals) or len({v.casefold() for v in vals}) != len(vals):
                 good = False
                 break
         if good:
@@ -58,10 +63,14 @@ def pick_key(entries, groups, order=KEYS):
 
 def build_rule(key, values, fmt=None, default=None):
     """Словарь для extractor.filename: {условие по значениям ключа: формат}. Запись «» (формат по умолчанию) только если default задан."""
+    if key not in KEYS:
+        raise ValueError("неизвестный ключ для имени файла")
     if not values or not all(_ok(v) for v in values):
         raise ValueError("значения ключа должны быть непустыми")
     uniq = sorted(set(values))
-    cond = f"{key} in ({', '.join(repr(v) for v in uniq)},)"
+    # --print-to-file выдаёт строки, а в момент загрузки тот же id бывает числом.
+    # Константное множество позволяет проверять принадлежность без перебора всех имён.
+    cond = f"str({key}) in {{{', '.join(repr(v) for v in uniq)}}}"
     rule = {cond: fmt or "{filename}_{%s}.{extension}" % key}
     if default is not None:
         rule[""] = default
@@ -89,6 +98,19 @@ def settings_json(rule):
     return {"extractor": {"filename": rule}}
 
 
+def valid_plan(plan):
+    """В настройках загрузчика допустимы только правила, которые строим сами."""
+    if (not isinstance(plan, dict) or not {"key", "values", "rule", "warnings"} <= plan.keys()
+            or not all(type(plan.get(k)) is int and plan[k] >= 0 for k in ("groups", "lost"))):
+        return False
+    key, values = plan.get("key"), plan.get("values")
+    if key is None:
+        return (values == [] and plan.get("rule") is None
+                and plan.get("warnings") == ([f"names_collide:{plan['lost']}"] if plan["lost"] else []))
+    return (key in KEYS and isinstance(values, list) and bool(values) and all(_ok(v) for v in values)
+            and plan.get("warnings") == [] and plan.get("rule") == build_rule(key, values))
+
+
 def write_settings(path, rule):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(settings_json(rule), f, ensure_ascii=False)
@@ -100,35 +122,34 @@ def _cache_path(folder, key):
 
 
 def _read(path):
-    try:
-        with open(path, encoding="utf-8") as f:
-            d = json.load(f)
-        return d if isinstance(d, dict) and isinstance(d.get("ts"), (int, float)) and isinstance(d.get("plan"), dict) else None
-    except (OSError, ValueError):
-        return None
+    d = load_json(path, {})
+    stamp = d.get("ts")
+    if (type(stamp) is int or type(stamp) is float and math.isfinite(stamp)) and isinstance(d.get("plan"), dict):
+        return d
+    return None
 
 
 def cache_get(folder, key, now=None, ttl=TTL):
     d = _read(_cache_path(folder, key))
     now = time.time() if now is None else now
-    return d["plan"] if d and now - d["ts"] <= ttl else None
+    return d["plan"] if d and now - ttl <= d["ts"] <= now else None
 
 
 def cache_put(folder, key, plan, now=None, ttl=TTL):
-    """Пишет план; заодно удаляет просроченные и битые файлы кэша."""
-    now = time.time() if now is None else now
+    """Удаляем старые планы по времени записи, без открытия и разбора всего кэша."""
+    stamp = time.time() if now is None else now
     os.makedirs(folder, exist_ok=True)
-    for name in os.listdir(folder):
-        p = os.path.join(folder, name)
-        if name.endswith(".json"):
-            d = _read(p)
-            if d is None or now - d["ts"] > ttl:
-                try:
-                    os.remove(p)
-                except OSError:
-                    pass
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if not re.fullmatch(r"[a-f0-9]{16}\.json", entry.name):
+                continue
+            try:
+                if entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < stamp - ttl:
+                    os.remove(entry.path)
+            except OSError:
+                continue
     path = _cache_path(folder, key)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"ts": now, "plan": plan}, f, ensure_ascii=False)
-    os.replace(tmp, path)
+    if not save_json(path, {"ts": stamp, "plan": plan}):
+        raise OSError("не удалось сохранить план имён")
+    if now is not None:
+        os.utime(path, (stamp, stamp))

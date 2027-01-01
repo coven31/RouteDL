@@ -1,5 +1,5 @@
-"""Целостность загрузки галереи (пакет P1): итог по событиям gallery-dl. Тесты написаны ДО реализации и сейчас красные.
-Ожидаемый API в routedl_cli:
+"""Целостность загрузки галереи: итог по событиям gallery-dl.
+Функции в routedl_cli:
   parse_events(text) -> (items, orphans)    items: [{"ev": [(метка, путь), ...]}], метки P (prepare), A (after), S (skip), E (error)
   classify_events(items, selected, exists=..., size=..., norm=...) -> dict(saved, skipped_existing, skipped_collision, failed, unconfirmed)
   result_exit(res, selected) -> 0 или 7

@@ -244,6 +244,7 @@ _PAT = [
     (r"запомненный маршрут старше 3 ч, перепроверяю с прямого", "remembered route is older than 3 h, re-checking from direct"),
     (r"запомненный маршрут не сработал, начинаю с прямого", "remembered route failed, starting from direct"),
     (r"готово, код (\d+)", r"done, code \1"),
+    (r"папка загрузок недоступна: выберите другую папку", "downloads folder unavailable: choose another folder"),
     (r"мало места на диске: свободно (.+) ГБ, нужно не меньше (.+) ГБ", r"low disk space: \1 GB free, at least \2 GB needed"),
     (r"обновляю список узлов \(через DPI-обход\)\.\.\.", "updating the node list (through DPI bypass)..."),
     (r"обновляю список узлов\.\.\.", "updating the node list..."),

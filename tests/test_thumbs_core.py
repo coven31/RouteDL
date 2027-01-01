@@ -279,6 +279,13 @@ class FormatLine(unittest.TestCase):
 class _Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def handle(self):
+        # При проверке лимитов клиент намеренно обрывает ответ посередине.
+        try:
+            super().handle()
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
+
     def log_message(self, *a):
         pass
 
@@ -324,7 +331,7 @@ class Local:
         self.srv.daemon_threads = True
         self.srv.routes, self.srv.seen, self.srv.lock = {}, [], threading.Lock()
         self.srv.active = self.srv.max_active = 0
-        self.t = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.t = threading.Thread(target=self.srv.serve_forever, args=(0.02,), daemon=True)
         self.t.start()
         self.base = "http://127.0.0.1:%d" % self.srv.server_address[1]
         return self
@@ -332,6 +339,7 @@ class Local:
     def __exit__(self, *a):
         self.srv.shutdown()
         self.srv.server_close()
+        self.t.join()
 
     def route(self, path, fn):
         self.srv.routes[path] = fn
@@ -370,6 +378,14 @@ class FetchThumb(unittest.TestCase):
             hdr = loc.srv.seen[0]["headers"]
         self.assertEqual(hdr.get("Referer"), "https://gal.example/set/1")
         self.assertIn("Mozilla", hdr.get("User-Agent", ""))
+
+    def test_referer_omits_query_and_fragment(self):
+        with Local() as loc:
+            loc.route("/a.jpg", lambda h: reply(h, body=b"image"))
+            result = th.fetch_thumb(loc.base + "/a.jpg", "https://gal.example/фото?key=private#hidden",
+                                    self.out, allow_local=True, timeout=3)
+            self.assertTrue(result["ok"])
+            self.assertEqual(loc.srv.seen[0]["headers"]["Referer"], "https://gal.example/%D1%84%D0%BE%D1%82%D0%BE")
 
     def test_size_by_content_length(self):
         with Local() as loc:

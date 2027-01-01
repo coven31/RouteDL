@@ -1,6 +1,6 @@
-"""P2: уникальные имена файлов галереи. Красные тесты чистого модуля routedl_names (без сети и Qt).
+"""Уникальные имена файлов галереи: тесты модуля routedl_names без сети и Qt.
 
-Контракт модуля (его и реализует патч 24):
+Контракт модуля:
   KEYS = ("token", "id", "hash", "md5")
   PROBE_EVENT                      строка для --print-to-file: "after:A|{_path}|{token}|{id}|{hash}|{md5}"
   parse_probe(text)                -> [{"path": str, "keys": {ключ: значение | None}}]
@@ -130,6 +130,10 @@ class MakePlan(unittest.TestCase):
         self.assertIsNone(p["rule"])
         self.assertEqual(p["warnings"], ["names_collide:2"])
 
+    def test_windows_case_only_difference_does_not_resolve_collision(self):
+        entries = [E("a", token="ABC", id="21"), E("a", token="abc", id="22")]
+        self.assertEqual(nm.make_plan(entries)["key"], "id")
+
     def test_lost_counts_all_groups(self):
         p = nm.make_plan([E("a"), E("a"), E("b"), E("b"), E("b")], norm=str.lower)
         self.assertEqual((p["groups"], p["lost"]), (2, 3))
@@ -164,6 +168,14 @@ class BuildRule(unittest.TestCase):
 
     def test_deterministic_and_deduplicated(self):
         self.assertEqual(nm.build_rule("id", ["2", "1", "2"]), nm.build_rule("id", ["1", "2"]))
+
+    def test_numeric_id_matches_its_text_in_the_probe(self):
+        cond, = nm.build_rule("id", ["10", "20"])
+        for value in (10, "10", 20, "20"):
+            self.assertTrue(eval(cond, {}, {"id": value}))
+        self.assertFalse(eval(cond, {}, {"id": 12}))
+        with self.assertRaises(ValueError):
+            nm.build_rule("unknown", ["1"])
 
     def test_default_entry_only_when_given(self):
         self.assertNotIn("", nm.build_rule("token", ["a"]))
