@@ -38,10 +38,18 @@ suite_summary.txt
 *.xlsx
 runtime/
 
-tests/test_gallery.py
 cache/
 cover_urls.txt
 cover_out.txt
 artifacts/
 release/
 RouteDL-Portable.zip
+portable.flag
+installed.flag
+.routedl.lock
+engines/
+engines-*/
+.venv/
+.ruff_cache/
+.pytest_cache/
+*.py[cod]

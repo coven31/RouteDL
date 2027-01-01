@@ -1,68 +1,72 @@
-; RouteDL Installer (Inno Setup)
-; Компиляция: "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+﻿; RouteDL Installer (Inno Setup 6)
+; Полная сборка релиза: build_release.ps1 (готовит build\app и вызывает ISCC).
+; Только установщик: "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+; Программа самодостаточная: свой Python в runtime, системный Python не нужен.
 
 #define AppName "RouteDL"
-#define AppVersion "0.2.0"
+#define AppVersion "1.0"
 #define AppPublisher "RouteDL"
+#ifndef Stage
+  #define Stage "build\app"
+#endif
+#if !FileExists(Stage + "\installed.flag") || FileExists(Stage + "\portable.flag")
+  #error Run build_release.ps1 to prepare a clean application directory
+#endif
 
 [Setup]
+; Сохраняем идентификатор ранних установщиков для обновления на месте.
 AppId={{ RouteDL-App-GUID
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
+AppPublisherURL=https://github.com/coven31/RouteDL
+AppSupportURL=https://github.com/coven31/RouteDL/issues
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
-DisableDirPage=yes
+DisableDirPage=auto
 DisableProgramGroupPage=yes
-PrivilegesRequired=admin
+AllowNoIcons=yes
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=commandline
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.17763
+VersionInfoVersion=1.0.0.0
+CloseApplications=yes
+RestartApplications=no
 OutputDir=release
 OutputBaseFilename=RouteDL-Setup
 SetupIconFile=routedl.ico
+UninstallDisplayIcon={app}\RouteDL.exe
 Compression=lzma
 SolidCompression=yes
+WizardStyle=modern
+#ifdef TestInstall
+; Изолированная проверка распаковки и удаления без регистрации приложения и ярлыков.
+CreateUninstallRegKey=no
+UsePreviousAppDir=no
+UsePreviousTasks=no
+#endif
 
 [Languages]
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+
 [Files]
-; Исходники приложения (только .py, исключая служебные скрипты)
-Source: "*.py"; DestDir: "{app}"; Flags: ignoreversion; Excludes: "diag_*.py,patch*.py,apply_patch*.py"
-Source: "requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "routedl.ico"; DestDir: "{app}"; Flags: ignoreversion
-Source: "routedl.png"; DestDir: "{app}"; Flags: ignoreversion
-Source: "RouteDL.bat"; DestDir: "{app}"; Flags: ignoreversion
-Source: "install.bat"; DestDir: "{app}"; Flags: ignoreversion
-Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-; Бинарники
-Source: "bin\ciadpi.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "bin\ffmpeg.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "bin\ffprobe.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "bin\deno.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "bin\xray.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "bin\xray_no_window.cmd"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "bin\README.md"; DestDir: "{app}\bin"; Flags: ignoreversion
-; Тесты
-Source: "tests\*.py"; DestDir: "{app}\tests"; Flags: ignoreversion
+Source: "{#Stage}\*"; DestDir: "{app}"; Excludes: "__pycache__,*.pyc,*.tmp,.routedl.lock"; Flags: ignoreversion recursesubdirs
 
+[InstallDelete]
+; Наследие старых версий (до 1.0 ставились скрипты и требовался системный Python)
+Type: files; Name: "{app}\RouteDL.bat"
+Type: files; Name: "{app}\install.bat"
+Type: files; Name: "{app}\portable.flag"
+
+#ifndef TestInstall
 [Icons]
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\RouteDL.bat"; IconFilename: "{app}\routedl.ico"
-Name: "{autoprograms}\{#AppName}\{#AppName}"; Filename: "{app}\RouteDL.bat"; IconFilename: "{app}\routedl.ico"
-Name: "{autoprograms}\{#AppName}\Uninstall"; Filename: "{uninstallexe}"
-
-[Run]
-Filename: "{app}\install.bat"; Description: "Setup Python and dependencies"; Flags: postinstall skipifsilent
-
-[Code]
-procedure CurStepChanged(CurStep: TSetupStep);
-var
-  DataDir: String;
-begin
-  if CurStep = ssPostInstall then
-  begin
-    DataDir := ExpandConstant('{userappdata}\RouteDL');
-    if not DirExists(DataDir) then
-      CreateDir(DataDir);
-  end;
-end;
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\RouteDL.exe"; Tasks: desktopicon
+Name: "{group}\{#AppName}"; Filename: "{app}\RouteDL.exe"
+Name: "{group}\{cm:UninstallProgram,{#AppName}}"; Filename: "{uninstallexe}"
+#endif
