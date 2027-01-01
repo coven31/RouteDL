@@ -1,12 +1,32 @@
 ---
-name: Не работает у моего провайдера / Does not work on my ISP
-about: Отчёт о маршрутах, чтобы улучшить подбор обхода
-labels: isp-report
+name: Проблема с соединением / Connection problem
+about: Помогите воспроизвести ошибку сети или загрузки / Help reproduce a network or download error
+labels: bug
 ---
-**Страна и провайдер (по желанию) / Country and ISP (optional):**
 
-**Сайт (домен) / Site (domain):**
+**Версии Windows, RouteDL и движков / Windows, RouteDL and engine versions:**
+<!-- Диагностика → Версии / Diagnostics → Versions -->
 
-**Что произошло / What happened:**
+**Установка / Build:** Setup / Portable / исходники (source)
 
-**Отчёт / Report:** нажмите кнопку «Отчёт» в окне или выполните `python routedl_cli.py --report --redact` и вставьте результат ниже. / Press the Report button or run the command above and paste the result below.
+**Что делали и что произошло / Steps and actual result:**
+
+**Ожидаемый результат / Expected result:**
+
+**По желанию: домен сайта, страна и провайдер / Optional: site domain, country and ISP:**
+
+**Отчёт / Report**
+
+Нажмите «Диагностика → Отчёт» или выполните команду ниже из папки RouteDL.
+Проверьте текст перед отправкой. Не публикуйте полные ссылки, личные данные, журнал, настройки, историю или очередь.
+
+Click **Diagnostics → Report** or run the command below in the RouteDL folder.
+Review the output before posting. Keep full links, personal information, logs, settings, history and queue files private.
+
+```powershell
+.\runtime\python\python.exe -B -X utf8 routedl_cli.py --report --redact
+```
+
+```text
+Вставьте отчёт здесь / Paste the redacted report here
+```
