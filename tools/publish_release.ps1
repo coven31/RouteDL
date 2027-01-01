@@ -5,11 +5,14 @@ param(
     [Parameter(Mandatory)][string[]]$Files
 )
 $ErrorActionPreference = 'Stop'
-$work = (Resolve-Path -LiteralPath $Work).ProviderPath
+# TEMP может содержать короткое имя (например, RUNNER~1). Get-ChildItem
+# возвращает длинные имена: для проверки вложенности и относительных путей
+# обе стороны должны использовать одинаковые имена каталогов.
+$work = (Get-Item -LiteralPath $Work -Force).FullName
 $build = Split-Path -Parent $work
 $stage = Join-Path $work 'RouteDL'
 $app = Join-Path $build 'app'
-$out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
+$out = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir))
 foreach ($dir in $app, $work) {
     if (($out + '\').StartsWith($dir + '\', [StringComparison]::OrdinalIgnoreCase)) {
         throw "Выберите папку выпуска за пределами $dir."

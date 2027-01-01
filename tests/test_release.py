@@ -112,7 +112,7 @@ class Release(unittest.TestCase):
 @unittest.skipUnless(os.name == "nt", "Windows PowerShell and file sharing")
 class Publishing(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "Сборка 100%"
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "Сборка 100% 日本語"
         self.build = self.root / "build"
         self.work = self.build / "release-test"
         self.output = self.root / "release"
@@ -145,23 +145,32 @@ class Publishing(unittest.TestCase):
         self.assertFalse((self.build / ".publish.lock").exists())
 
     def test_existing_shortcut_switches_from_pythonw_to_the_app(self):
-        # Не трогаем настоящие ярлыки на рабочем столе или в меню «Пуск».
+        # И путь к EXE, и путь к ярлыку должны работать вне системной кодировки.
+        folder = self.root / "Меню 日本語"
+        folder.mkdir()
+        (self.app / "pythonw.exe").touch()
         env = dict(os.environ, SCRIPT=str(release.ROOT / "tools/windows.ps1"),
-                   FOLDER=str(self.root), APP_DIR=str(self.app))
+                   FOLDER=str(folder), APP_DIR=str(self.app))
         script = """
             $ErrorActionPreference = 'Stop'
             . $env:SCRIPT
-            $ws = New-Object -ComObject WScript.Shell
-            $path = Join-Path $env:FOLDER 'RouteDL.lnk'
-            $old = $ws.CreateShortcut($path)
-            $old.TargetPath = Join-Path $env:APP_DIR 'pythonw.exe'
+            $shell = New-Object -ComObject Shell.Application
+            $menu = $shell.NameSpace([IO.Path]::GetFullPath($env:FOLDER))
+            $app = [IO.Path]::GetFullPath($env:APP_DIR)
+            $exe = Join-Path $app 'RouteDL.exe'
+            Set-RouteShortcut $env:FOLDER $env:APP_DIR
+            $old = $menu.ParseName('RouteDL.lnk').GetLink
+            if ($old.Path -ne $exe) { throw 'Incorrect new shortcut' }
+            $old.Path = Join-Path $app 'pythonw.exe'
             $old.Arguments = 'routedl_gui.py'
+            $old.SetIconLocation($old.Path, 0)
             $old.Save()
             Set-RouteShortcut $env:FOLDER $env:APP_DIR
-            $link = $ws.CreateShortcut($path)
-            $exe = Join-Path $env:APP_DIR 'RouteDL.exe'
-            if ($link.TargetPath -ne $exe -or $link.Arguments -or $link.WorkingDirectory -ne $env:APP_DIR `
-                -or $link.IconLocation -ne "$exe,0") { throw 'Unexpected RouteDL shortcut' }
+            $link = $menu.ParseName('RouteDL.lnk').GetLink
+            $icon = ''
+            $index = $link.GetIconLocation([ref]$icon)
+            if ($link.Path -ne $exe -or $link.Arguments -or $link.WorkingDirectory -ne $app `
+                -or $icon -ne $exe -or $index -ne 0) { throw 'Incorrect upgraded shortcut' }
         """
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
@@ -201,9 +210,12 @@ class Publishing(unittest.TestCase):
         self.assertEqual((backup / keep).read_bytes(), b"personal")
 
     def test_rejects_output_under_directory_being_replaced(self):
-        self.assertNotEqual(self.publish(self.app / "release").returncode, 0)
-        self.assert_published(b"old")
-        self.assertFalse((self.app / "release").exists())
+        # В CI TEMP может быть задан через короткий псевдоним домашнего каталога.
+        for app in {self.app, self.app.resolve()}:
+            with self.subTest(app=app):
+                self.assertNotEqual(self.publish(app / "release").returncode, 0)
+                self.assert_published(b"old")
+                self.assertFalse((self.app / "release").exists())
 
 
 if __name__ == "__main__":

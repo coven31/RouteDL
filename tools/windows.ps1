@@ -73,14 +73,24 @@ function New-RouteLauncher([string]$Root, [string]$Destination) {
 }
 
 function Set-RouteShortcut([string]$Folder, [string]$Root) {
-    $exe = Join-Path $Root 'RouteDL.exe'
-    $ws = New-Object -ComObject WScript.Shell
-    $link = $ws.CreateShortcut((Join-Path $Folder 'RouteDL.lnk'))
-    $link.TargetPath = $exe
-    # CreateShortcut открывает существующий ярлык. У старых версий в нём остался routedl_gui.py.
-    $link.Arguments = ''
-    $link.WorkingDirectory = $Root
-    $link.IconLocation = "$exe,0"
-    $link.Description = 'RouteDL'
-    $link.Save()
+    $dir = [IO.Path]::GetFullPath($Folder)
+    $path = Join-Path $dir 'RouteDL.lnk'
+    $exe = [IO.Path]::GetFullPath((Join-Path $Root 'RouteDL.exe'))
+    # WScript.Shell переводит пути в системную кодировку. Shell.Application
+    # работает с Unicode, но для GetLink файл ярлыка уже должен существовать.
+    $new = -not [IO.File]::Exists($path)
+    if ($new) { [IO.File]::Open($path, [IO.FileMode]::CreateNew).Dispose() }
+    try {
+        $shell = New-Object -ComObject Shell.Application
+        $link = $shell.NameSpace($dir).ParseName('RouteDL.lnk').GetLink
+        $link.Path = $exe
+        $link.Arguments = ''  # У прежнего ярлыка pythonw.exe здесь был routedl_gui.py.
+        $link.WorkingDirectory = [IO.Path]::GetDirectoryName($exe)
+        $link.SetIconLocation($exe, 0)
+        $link.Description = 'RouteDL'
+        $link.Save()
+    } catch {
+        if ($new) { [IO.File]::Delete($path) }
+        throw
+    }
 }
