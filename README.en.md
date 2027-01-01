@@ -4,7 +4,7 @@
 
 Download videos, audio and image galleries from a link. Choose a video resolution or pick individual photos and add them to the queue. RouteDL automatically selects a network route and shows it in the window.
 
-> **The updated interface and taskbar icon** are available on `main`. [Run from source](#build-from-source) · [Windows builds on GitHub Actions](https://github.com/coven31/RouteDL/actions/workflows/windows.yml?query=branch%3Amain). The [v1.0 release](https://github.com/coven31/RouteDL/releases/tag/v1.0) still uses the previous interface.
+**[Download for Windows x64](https://github.com/coven31/RouteDL/releases/tag/v1.0)** · [Run from source](#build-from-source) · [Windows builds on GitHub Actions](https://github.com/coven31/RouteDL/actions/workflows/windows.yml?query=branch%3Amain)
 
 ![RouteDL showing video quality options and the download queue in dark mode](docs/queue-en.png)
 
@@ -21,7 +21,7 @@ Choose one file from [Releases](https://github.com/coven31/RouteDL/releases):
 
 The builds are unsigned. Before running the installer, use `Get-FileHash .\RouteDL-Setup.exe -Algorithm SHA256` in PowerShell and compare the result with the SHA-256 digest in the release's **Assets** section. For the ZIP, substitute its filename. If the hashes differ, do not run the file.
 
-**To get the version shown in the screenshots**, sign in to GitHub, open a [successful Windows run for `main`](https://github.com/coven31/RouteDL/actions/workflows/windows.yml?query=branch%3Amain+is%3Asuccess) and download `RouteDL-Windows-x64` under **Artifacts**. It contains `RouteDL-Portable.zip` and its `.sha256` file. If the old Python icon remains on your taskbar, unpin it and pin `RouteDL.exe` from the new folder.
+**Updating.** Close RouteDL and run the new installer over your previous installation. For portable builds, back up your data directory first and extract the archive to a separate folder. If the old Python icon remains on your taskbar, unpin it and pin `RouteDL.exe` from the new folder.
 
 ## First download
 

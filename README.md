@@ -4,7 +4,7 @@
 
 RouteDL загружает видео, аудио и галереи изображений по ссылке. Выберите качество видео или отдельные фотографии и добавьте их в очередь. Программа автоматически выбирает сетевой маршрут и показывает его в окне.
 
-> **Новый интерфейс и значок на панели задач** доступны в ветке `main`. [Запустить из исходников](#из-исходников) · [Сборки Windows в GitHub Actions](https://github.com/coven31/RouteDL/actions/workflows/windows.yml?query=branch%3Amain). В [релизе v1.0](https://github.com/coven31/RouteDL/releases/tag/v1.0) ещё используется прежний интерфейс.
+**[Скачать для Windows x64](https://github.com/coven31/RouteDL/releases/tag/v1.0)** · [Запустить из исходников](#из-исходников) · [Сборки Windows в GitHub Actions](https://github.com/coven31/RouteDL/actions/workflows/windows.yml?query=branch%3Amain)
 
 ![RouteDL: выбор качества видео и очередь загрузок в тёмной теме](docs/queue-ru.png)
 
@@ -21,7 +21,7 @@ RouteDL загружает видео, аудио и галереи изобра
 
 Сборки без цифровой подписи. Перед запуском сравните вывод `Get-FileHash .\RouteDL-Setup.exe -Algorithm SHA256` в PowerShell с SHA-256 этого файла в разделе **Assets** на странице релиза. Для ZIP подставьте его имя. Если контрольные суммы расходятся, не запускайте файл.
 
-**Чтобы получить версию со скриншотов**, войдите в GitHub, откройте [успешный запуск Windows для `main`](https://github.com/coven31/RouteDL/actions/workflows/windows.yml?query=branch%3Amain+is%3Asuccess) и скачайте `RouteDL-Windows-x64` в разделе **Artifacts**. Внутри — `RouteDL-Portable.zip` и файл `.sha256`. Если на панели задач остался старый значок Python, открепите его и закрепите `RouteDL.exe` из новой папки.
+**Обновление.** Закройте RouteDL и запустите новый установщик поверх предыдущей версии. Для portable сначала сделайте резервную копию папки с данными и распакуйте архив в отдельную папку. Если на панели задач остался старый значок Python, открепите его и закрепите `RouteDL.exe` из новой папки.
 
 ## Первая загрузка
 
