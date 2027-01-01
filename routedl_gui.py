@@ -16,13 +16,13 @@ import codecs
 from collections import deque
 
 from PySide6.QtCore import QLocale, QSize, Qt, QProcess, QSignalBlocker, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QPalette, QPixmap, QShortcut, QKeySequence
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QPalette, QPixmap, QShortcut, QKeySequence
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFileDialog, QFrame,
                                QHBoxLayout, QLabel, QLineEdit, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QToolButton,
                                QVBoxLayout, QWidget)
 
-from routedl_icon import draw_icon
+from routedl_icon import application_icon, draw_icon
 import routedl_theme as th
 import routedl_i18n as i18n
 from routedl_art import icon
@@ -141,8 +141,17 @@ class TCheck(CheckBox):
         super().setToolTip(tr(self.tip))
 
 
+def in_launcher():
+    """При запуске через RouteDL.exe интерпретатор работает в процессе приложения."""
+    return (os.name == "nt"
+            and os.path.normcase(os.path.dirname(sys.executable)) == os.path.normcase(BASE)
+            and os.path.normcase(sys.prefix) == os.path.normcase(os.path.join(BASE, "runtime", "python")))
+
+
 def child_python():
-    """Для дочерних процессов нужен консольный python.exe: у pythonw нет stdio."""
+    """Загрузчикам нужен консольный python.exe, даже когда окно открыто через RouteDL.exe."""
+    if in_launcher():
+        return os.path.join(sys.prefix, "python.exe")
     cand = os.path.join(os.path.dirname(sys.executable), "python.exe")
     return cand if os.name == "nt" and os.path.exists(cand) else sys.executable
 
@@ -244,7 +253,8 @@ class Window(QMainWindow):
         self.closing = False
         self.pending_info = False
         self.setWindowTitle("RouteDL")
-        self.setWindowIcon(QIcon(QPixmap.fromImage(draw_icon(256))))
+        if self.windowIcon().isNull():
+            self.setWindowIcon(application_icon())
         self.resize(*gh.START_SIZE)
         self.setMinimumSize(640, 380)
         self.setAcceptDrops(True)
@@ -2087,10 +2097,13 @@ class Window(QMainWindow):
 
 
 def main():
-    if os.name == "nt":
+    if os.name == "nt" and not in_launcher():
+        # При запуске .py отдельно группируем окна RouteDL, а не все приложения Python.
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("RouteDL.App")  # иконка в панели задач
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("RouteDL.App")
     app = QApplication(sys.argv)
+    app.setApplicationName("RouteDL")
+    app.setWindowIcon(application_icon())
     cfg = load_cfg()
     i18n.set_lang(cfg.get("lang") or ("ru" if QLocale.system().name().startswith("ru") else "en"))
     apply_theme(app, cfg.get("theme") != "light")

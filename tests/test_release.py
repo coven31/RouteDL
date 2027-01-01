@@ -144,6 +144,31 @@ class Publishing(unittest.TestCase):
             self.assertEqual(path.read_bytes(), data, path)
         self.assertFalse((self.build / ".publish.lock").exists())
 
+    def test_existing_shortcut_switches_from_pythonw_to_the_app(self):
+        # Не трогаем настоящие ярлыки на рабочем столе или в меню «Пуск».
+        env = dict(os.environ, SCRIPT=str(release.ROOT / "tools/windows.ps1"),
+                   FOLDER=str(self.root), APP_DIR=str(self.app))
+        script = """
+            $ErrorActionPreference = 'Stop'
+            . $env:SCRIPT
+            $ws = New-Object -ComObject WScript.Shell
+            $path = Join-Path $env:FOLDER 'RouteDL.lnk'
+            $old = $ws.CreateShortcut($path)
+            $old.TargetPath = Join-Path $env:APP_DIR 'pythonw.exe'
+            $old.Arguments = 'routedl_gui.py'
+            $old.Save()
+            Set-RouteShortcut $env:FOLDER $env:APP_DIR
+            $link = $ws.CreateShortcut($path)
+            $exe = Join-Path $env:APP_DIR 'RouteDL.exe'
+            if ($link.TargetPath -ne $exe -or $link.Arguments -or $link.WorkingDirectory -ne $env:APP_DIR `
+                -or $link.IconLocation -ne "$exe,0") { throw 'Unexpected RouteDL shortcut' }
+        """
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+            env=env, cwd=self.root, capture_output=True, timeout=30
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_locked_manifest_rolls_back_every_prior_move_and_allows_retry(self):
         # Windows запрещает переименование открытого файла до закрытия дескриптора.
         with (self.output / "SHA256SUMS.txt").open("rb"):

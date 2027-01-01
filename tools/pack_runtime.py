@@ -101,7 +101,8 @@ def main(app):
     before = sum(original.values())
     after = sum(p.stat().st_size for p in app.rglob("*") if p.is_file())
     print(f"RouteDL: {after / 2**20:.1f} MiB ({(before - after) / 2**20:.1f} MiB removed)")
-    for file in ("platforms/qwindows.dll", "platforms/qoffscreen.dll", "imageformats/qjpeg.dll", "imageformats/qwebp.dll"):
+    for file in ("platforms/qwindows.dll", "platforms/qoffscreen.dll", "imageformats/qico.dll",
+                 "imageformats/qjpeg.dll", "imageformats/qwebp.dll"):
         if not (qt / "plugins" / file).is_file():
             raise RuntimeError(f"Missing Qt plugin: {file}")
     uninstall_script(app)

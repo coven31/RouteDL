@@ -87,8 +87,9 @@ def check_app(app, installed, env):
     marker = "installed.flag" if installed else "portable.flag"
     if {m for m in MARKERS if (app / m).is_file()} != {marker}:
         raise ValueError(f"Expected only {marker}")
-    for name in ("RouteDL.exe", "routedl_gui.py", "routedl_cli.py", "bin/ffmpeg.exe", "runtime/python/pythonw.exe",
-                 "THIRD_PARTY.md", "LICENSE", "requirements-windows.lock"):
+    for name in ("RouteDL.exe", "routedl.ico", "routedl_gui.py", "routedl_cli.py", "bin/ffmpeg.exe",
+                 "runtime/python/python.exe", "runtime/python/python3.dll", "THIRD_PARTY.md", "LICENSE",
+                 "requirements-windows.lock"):
         if not (app / name).is_file():
             raise ValueError(f"Missing file: {name}")
     verify_package_records(app / "runtime/python/Lib/site-packages")

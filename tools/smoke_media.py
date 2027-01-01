@@ -43,6 +43,8 @@ def window_smoke(app, port, fixtures):
     media = Path(gui.downloads_dir())
     window.show()
     qapp.processEvents()
+    sizes = {size.width() for size in window.windowIcon().availableSizes()}
+    assert {16, 24, 32, 48, 256} <= sizes, f"Missing RouteDL icon sizes: {sizes}"
 
     def finish(p):
         if p is not None and not p.waitForFinished(45000):

@@ -86,7 +86,7 @@ function Install-RoutePython {
 
 function Test-RouteRuntime {
     Test-RouteBin $bin
-    foreach ($name in 'python.exe', 'pythonw.exe') {
+    foreach ($name in 'python.exe', 'python3.dll') {
         if (-not (Test-Path -LiteralPath (Join-Path $pyDir $name))) { throw "Нет $name. Запустите install.bat." }
     }
     & $py -B -X utf8 -c 'import sys, PySide6.QtSvg, PySide6.QtWidgets, yt_dlp, gallery_dl, requests, socks, routedl_gui; print(sys.version)'
@@ -111,14 +111,8 @@ try {
 }
 
 if (-not $NoShortcuts) {
-    $ws = New-Object -ComObject WScript.Shell
     foreach ($folder in 'Desktop', 'Programs') {
-        $s = $ws.CreateShortcut((Join-Path ([Environment]::GetFolderPath($folder)) 'RouteDL.lnk'))
-        $s.TargetPath = $exe
-        $s.WorkingDirectory = $root
-        $s.IconLocation = "$exe,0"
-        $s.Description = 'RouteDL'
-        $s.Save()
+        Set-RouteShortcut ([Environment]::GetFolderPath($folder)) $root
     }
 }
 Write-Host "Готово: $exe"

@@ -71,3 +71,16 @@ function New-RouteLauncher([string]$Root, [string]$Destination) {
     & $csc /nologo /target:winexe /platform:x64 /optimize+ "/out:$Destination" "/win32icon:$ico" /r:System.Windows.Forms.dll /r:System.Drawing.dll $cs
     if ($LASTEXITCODE -ne 0) { throw 'Не удалось собрать RouteDL.exe' }
 }
+
+function Set-RouteShortcut([string]$Folder, [string]$Root) {
+    $exe = Join-Path $Root 'RouteDL.exe'
+    $ws = New-Object -ComObject WScript.Shell
+    $link = $ws.CreateShortcut((Join-Path $Folder 'RouteDL.lnk'))
+    $link.TargetPath = $exe
+    # CreateShortcut открывает существующий ярлык. У старых версий в нём остался routedl_gui.py.
+    $link.Arguments = ''
+    $link.WorkingDirectory = $Root
+    $link.IconLocation = "$exe,0"
+    $link.Description = 'RouteDL'
+    $link.Save()
+}

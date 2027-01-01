@@ -10,14 +10,15 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import QMimeData, QProcess, QRect, Qt, QUrl
-from PySide6.QtGui import QFontDatabase, QImage
+from PySide6.QtCore import QMimeData, QProcess, QRect, QSize, Qt, QUrl
+from PySide6.QtGui import QFontDatabase, QIcon, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton, QScrollArea
 
 from gui_profile import isolate
 import routedl_config
 import routedl_gui as gui
+import routedl_icon
 from routedl_i18n import set_lang
 from routedl_jobs import queue_items
 from routedl_qprocess import child_process, stop_tree
@@ -66,6 +67,42 @@ class WindowTests(unittest.TestCase):
         self.w.info_timer.stop()
         self.w.info_for = self.w.info_url = url
         self.w.apply_info(VIDEO if data is None else data)
+
+    def test_window_icon_has_native_windows_sizes(self):
+        sizes = set(routedl_icon.ICON_SIZES)
+        self.assertTrue({16, 20, 24, 28, 32, 40, 48, 64, 256} <= sizes)
+        resource = QIcon(str(Path(gui.BASE) / "routedl.ico"))
+        self.assertEqual({s.width() for s in resource.availableSizes()}, sizes)
+        icon = self.w.windowIcon()
+        self.assertEqual({s.width() for s in icon.availableSizes()}, sizes)
+        for size in sizes:
+            with self.subTest(size=size):
+                image = icon.pixmap(QSize(size, size), 1.0).toImage()
+                self.assertEqual((image.width(), image.height()), (size, size))
+                self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+                self.assertGreater(image.pixelColor(size // 4, size // 2).blue(), 200)
+
+    def test_missing_ico_falls_back_to_the_route_logo(self):
+        with mock.patch.object(routedl_icon, "__file__", str(self.root / "routedl_icon.py")):
+            icon = routedl_icon.application_icon()
+        self.assertEqual({s.width() for s in icon.availableSizes()}, set(routedl_icon.ICON_SIZES))
+        self.assertFalse(icon.pixmap(32, 32).isNull())
+
+    @unittest.skipUnless(os.name == "nt", "Windows launcher")
+    def test_launcher_runs_workers_with_bundled_python(self):
+        runtime = self.root / "runtime" / "python"
+        with (mock.patch.object(gui, "BASE", str(self.root)), mock.patch.object(sys, "prefix", str(runtime)),
+              mock.patch.object(sys, "executable", str(self.root / "RouteDL.exe"))):
+            self.assertTrue(gui.in_launcher())
+            self.assertEqual(gui.child_python(), str(runtime / "python.exe"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows interpreter")
+    def test_script_keeps_the_current_python_environment(self):
+        (self.root / "python.exe").touch()
+        with (mock.patch.object(gui, "BASE", str(self.root)), mock.patch.object(sys, "prefix", str(self.root)),
+              mock.patch.object(sys, "executable", str(self.root / "pythonw.exe"))):
+            self.assertFalse(gui.in_launcher())
+            self.assertEqual(gui.child_python(), str(self.root / "python.exe"))
 
     def test_idle_without_binaries(self):
         w = self.w
